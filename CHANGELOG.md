@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.6 (not released yet)
+## 0.6.6 (2026-12-25)
 
 ### Bug Fixes
 
