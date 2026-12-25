@@ -71,7 +71,7 @@ A pull request that changes the game or the launcher (anything the game or the l
 launcher/, the build, the installers) is made only after both of these, on your own computer:
 
 1. The verifier shows 100% for US, European and Gold. It is the launcher's own check of the data folder, and the playtest
-   runs it first: US 770/770, European 862/862 and Gold 36/36 required files. With less, the playtest refuses to play.
+   runs it first: US 758/758, European 825/825 and Gold 35/35 required files. With less, the playtest refuses to play.
 2. The playtest runs on all three editions and every one passes: `sh devtools/playtest.sh` on a Mac,
    `powershell -ExecutionPolicy Bypass -File devtools\playtest.ps1` on Windows. It plays each edition through the first
    park (Gold from the launcher window's Play) and prints one result line each.

@@ -92,6 +92,10 @@ MAC_TUNING = ("data/med.sam", "data/sound.sam")
 # The two Japanese logo films, which the program never opens (it opens Data:Movies:bf.mov and the eight intro films)
 # and no PC CD has: written when found, not required.
 UNOPENED_FILMS = ("data/Movies/bfj.mov", "data/Movies/BFj2.mov")
+# The European disc's 400 pixel wide start pictures, which the game never reads: CSplash::Init takes the folder of a screen
+# 640 to 1024 wide (src/engine/tb_splash.cpp). Pressings differ in them (tpw-port, Discord, 2026-12: a 2005 disc lacked
+# only these 17), so they are written when found, not required.
+UNREAD_PICTURES = "data/init/400/"
 
 LANG_DEST_FOLDER = "lang"
 # The original's spellings of the languages (FS_Registry.cpp), in the order of the table.
@@ -261,11 +265,11 @@ def film_rules(candidates):
     """The films either disc gives: the PC CD's (data/Movies/*.tgq, EA TQI pictures and EA ADPCM sound), which the port
     plays where the program opens the Mac CD's .mov of the same name (platform/files.cpp), are the same files on the US
     and the European PC CD, so they belong to the US edition too; the importer counts a .mov and its .tgq as one required
-    file (FilmCounterpart in assets/manifest.h). UNOPENED_FILMS are not required. The same candidates again change nothing
-    (--base reads its output back through this too)."""
+    file (FilmCounterpart in assets/manifest.h). UNOPENED_FILMS and UNREAD_PICTURES are not required. The same candidates
+    again change nothing (--base reads its output back through this too)."""
     out = []
     for dest, hashes, group, edition, source, flags in candidates:
-        if dest in UNOPENED_FILMS:
+        if dest in UNOPENED_FILMS or dest.lower().startswith(UNREAD_PICTURES):
             flags &= ~FLAG_REQUIRED
         out.append((dest, hashes, group, edition, source, flags))
         if group == "movies" and source == "pc" and edition == "eur" and dest.lower().endswith(".tgq"):
@@ -350,6 +354,8 @@ def pc_set(edition, rows, base_records):
             dests, flags = [spell("/".join(low), name)], 0       # read through its members above
         else:
             dests = [spell("/".join(low), name)]
+            if dests[0].lower().startswith(UNREAD_PICTURES):
+                flags = 0
             if len(low) == 4 and low[1] == "init" and low[3] == "legal_%s.tga" % lang.lower():
                 dests.append(spell("/".join(low[:3] + ["legal.tga"]), "legal.tga"))
         for d in dests:

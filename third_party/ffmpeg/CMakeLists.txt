@@ -53,8 +53,10 @@ add_library(tpw_ffmpeg ${tpw_ffmpeg_kind}
   libswscale/uops_backend.c libswscale/utils.c libswscale/vscale.c libswscale/yuv2rgb.c)
 
 # The library's users include <libavcodec/avcodec.h> and the like from this folder; config/public holds the one generated
-# public header (libavutil/avconfig.h). SYSTEM, so that the game's own warning flags are not raised in FFmpeg's headers.
-target_include_directories(tpw_ffmpeg SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/config/public)
+# public header (libavutil/avconfig.h). Not SYSTEM: Apple's /usr/bin/cc puts /usr/local/include in CPATH, which is searched
+# before -isystem folders and after -I ones, so another FFmpeg's headers there (Homebrew's on an Intel Mac) would be read
+# instead of these (tpw-port #142). ctest "bundled_headers" keeps every bundled library's folder an -I one.
+target_include_directories(tpw_ffmpeg PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/config/public)
 # config.h and config_components.h are FFmpeg's own business: only its sources see them.
 target_include_directories(tpw_ffmpeg PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/config)
 # What FFmpeg's configure and makefiles define for every source file of the libraries.

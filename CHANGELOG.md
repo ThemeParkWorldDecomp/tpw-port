@@ -2,6 +2,11 @@
 
 ## 0.6.6 (not released yet)
 
+### Bug Fixes
+
+- Fixed the macOS install stopping with "'intmath.h' file not found" on a Mac with another FFmpeg in /usr/local (Homebrew's place on Intel Macs): the build now always reads its own copies of FFmpeg, zlib, libarchive and xz (Thanks @ambermemorydoll, tpw-port #142)
+- Fixed a European PC CD whose 17 pictures in `data/Init/400` differ (such as a 2005 Spanish one) staying at "800 of 817" with Play locked: the game never reads those pictures, so they are no longer required
+
 ## 0.6.5 (2026-11-28)
 
 ### New Features

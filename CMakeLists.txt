@@ -1644,11 +1644,11 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   # liblzma's and FFmpeg's (headers only; the game's platform layer and tpw_assets link them), and the stb headers' first
   # lines, which carry their versions.
   target_include_directories(tpw_launcher_ui PRIVATE $<TARGET_PROPERTY:tpw_libjpeg,INTERFACE_INCLUDE_DIRECTORIES>)
-  target_include_directories(tpw_launcher_ui SYSTEM PRIVATE $<TARGET_PROPERTY:tpw_archive,INTERFACE_INCLUDE_DIRECTORIES>
+  target_include_directories(tpw_launcher_ui PRIVATE $<TARGET_PROPERTY:tpw_archive,INTERFACE_INCLUDE_DIRECTORIES>
                              $<TARGET_PROPERTY:tpw_lzma,INTERFACE_INCLUDE_DIRECTORIES>)
   target_compile_definitions(tpw_launcher_ui PRIVATE LIBARCHIVE_STATIC LZMA_API_STATIC)
   if(TPW_MOVIES)
-    target_include_directories(tpw_launcher_ui SYSTEM PRIVATE $<TARGET_PROPERTY:tpw_ffmpeg,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_include_directories(tpw_launcher_ui PRIVATE $<TARGET_PROPERTY:tpw_ffmpeg,INTERFACE_INCLUDE_DIRECTORIES>)
     target_compile_definitions(tpw_launcher_ui PRIVATE TPW_HAVE_FFMPEG=1)
   endif()
   foreach(stb_header truetype rect_pack)
@@ -1664,7 +1664,7 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   # written as PNG files for a look by eye: to TPW_UI_SCREENS_DIR, or to ui-screens/ in the build folder.
   add_executable(tpw_launcher_ui_tests launcher/ui/tests/host_ui_screens.cpp)
   target_link_libraries(tpw_launcher_ui_tests PRIVATE tpw_launcher_ui)
-  target_include_directories(tpw_launcher_ui_tests SYSTEM PRIVATE $<TARGET_PROPERTY:tpw_archive,INTERFACE_INCLUDE_DIRECTORIES>
+  target_include_directories(tpw_launcher_ui_tests PRIVATE $<TARGET_PROPERTY:tpw_archive,INTERFACE_INCLUDE_DIRECTORIES>
                              $<TARGET_PROPERTY:tpw_lzma,INTERFACE_INCLUDE_DIRECTORIES>)
   target_compile_definitions(tpw_launcher_ui_tests PRIVATE LIBARCHIVE_STATIC LZMA_API_STATIC)
   if(TPW_MOVIES)
@@ -1672,6 +1672,22 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   endif()
   target_compile_definitions(tpw_launcher_ui_tests PRIVATE TPW_UI_SCREENS_DEFAULT="${CMAKE_CURRENT_BINARY_DIR}/ui-screens")
   add_test(NAME launcher_ui COMMAND tpw_launcher_ui_tests)
+  # The bundled libraries' headers win over other copies of them in CPATH, which Apple's cc sets to /usr/local/include
+  # (tests/host_bundled_headers.cpp, tpw-port #142): compiled with CPATH naming headers that stop the build.
+  set(TPW_OTHER_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/other-headers)
+  foreach(header archive.h lzma.h zlib.h zconf.h libavcodec/avcodec.h libavutil/avconfig.h
+                 libavutil/common.h)
+    file(WRITE ${TPW_OTHER_HEADERS}/${header} "#error \"${header} is not the bundled one (tpw-port #142)\"\n")
+  endforeach()
+  add_executable(tpw_bundled_headers_tests tests/host_bundled_headers.cpp)
+  target_link_libraries(tpw_bundled_headers_tests PRIVATE tpw_archive tpw_lzma tpw_zlib)
+  if(TPW_MOVIES)
+    target_link_libraries(tpw_bundled_headers_tests PRIVATE tpw_ffmpeg)
+    target_compile_definitions(tpw_bundled_headers_tests PRIVATE TPW_HAVE_FFMPEG=1)
+  endif()
+  set_target_properties(tpw_bundled_headers_tests PROPERTIES
+                        CXX_COMPILER_LAUNCHER "${CMAKE_COMMAND};-E;env;CPATH=${TPW_OTHER_HEADERS}")
+  add_test(NAME bundled_headers COMMAND tpw_bundled_headers_tests)
   add_test(NAME launcher_language_ui COMMAND tpw_launcher_ui_tests --language-only
            "${CMAKE_BINARY_DIR}/language-ui-screens")
   if(TPW_PORT_FIX)
