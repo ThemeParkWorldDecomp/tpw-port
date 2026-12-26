@@ -14,6 +14,7 @@
 - Fixed the game stopping while it started, before the intro movies or right after the lobby, at a game size of 1280x720 and at other sizes between the ones its start-up pictures were made for (such as 1152x648 and 960x720). Once such a size was saved from the options panel, the game could not start again until it was changed. Every size the launcher and the options panel offer now starts
 - The start-up and loading pictures of a disc that lacks one size's folder now show another size's pictures, with a line in the log, instead of stopping the game
 - Export logs and the log file now also hide your name where it is a folder's name outside your home folder: a drive a Linux desktop mounted (/media/name/drive), a folder on another disk (D:\name), and name@computer
+- Fixed a possible crash, or a sound stopping early, when the game opens a file while music, speech or another long sound is playing
 
 ### Changes
 

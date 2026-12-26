@@ -701,6 +701,19 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   if(TPW_PORT_FIX)
     add_test(NAME ref_count COMMAND tpw_host_ref_count)
   endif()
+  # The game's file calls from two threads (platform/file_handles.cpp): the game opens and closes files while the sound reads
+  # its own, by reference number and by handle, and closes a file the sound is reading. The program builds that file whole;
+  # the paths are the test's. The platform layer's own code, so ctest runs it with and without the port's fixes.
+  add_executable(tpw_host_file_handles_threads ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_file_handles_threads.cpp
+                 ${CMAKE_CURRENT_SOURCE_DIR}/platform/file_handles.cpp)
+  target_include_directories(tpw_host_file_handles_threads PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  if(WIN32)
+    target_include_directories(tpw_host_file_handles_threads PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/platform/win)
+    target_compile_options(tpw_host_file_handles_threads PRIVATE "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/platform/win/posix_win.h\"")
+  endif()
+  target_link_libraries(tpw_host_file_handles_threads PRIVATE Threads::Threads)
+  add_test(NAME file_handles_threads COMMAND tpw_host_file_handles_threads)
+  set_tests_properties(file_handles_threads PROPERTIES TIMEOUT 120)   # a walk of a broken table may never end
   # The launcher's "W A S D move the camera" (the port's fix wasd-camera, include/port_wasd.h): which camera key each of the four
   # presses, over the park and in first person, on another layout and with a modifier. The original has no such function, so
   # the program is made only with the port's fixes.
