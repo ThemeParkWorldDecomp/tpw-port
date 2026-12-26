@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.7 (not released yet)
+## 0.7.0 (not released yet)
 
 ### Bug Fixes
 
