@@ -479,6 +479,9 @@ int32_t MAP_wall_in_way(uint8_t x, uint8_t z, uint8_t dir, NavMode mode) {
     if (here->IsPath() == 0 && here->IsQueue() == 0) return 0;
     if (m == 1 && here->IsPath() != 0 && that->IsPath() == 0 && that->IsQueue() == 0 && that->IsRide() == 0) return 0;
     if (m == 2 && here->IsPath() != 0 && that->IsGrass() != 0) return 0;
+    // TPW_PORT_FIX mods MAP_wall_in_way | Mac: first person (mode 2) steps off a path onto grass only, never onto a footbridge, though it may from the grass beside one | Port: TPW_MOD_HOOK tpi_worlds, while tpw::TpiWorldInPlay() it also steps from a path onto a footbridge on the same surface (tpw::TpiFootbridgeStep, the guests' joins), where the grass's step onto it is open: a track or fence over it has answered above | Why: the bridges and tunnels of the mod's worlds are footbridges with a path at each end, so the camcorder stopped at the first plank and at the tunnel's mouth (the maintainer, 0.6.7) | Off: the Mac's wall, as in the original's own worlds
+    if (m == 2 && tpw::TpiFootbridgeStep(tpw::TpiWalkerCell(static_cast<int32_t>(here->mType), here->mFlags, thisId, roofWalker),
+                                         tpw::TpiWalkerCell(static_cast<int32_t>(that->mType), that->mFlags, thatId, roofWalker))) return 0;
     if ((here->IsExit() != 0 || here->IsEntrance() != 0) && that->IsGrass() != 0) {
         if (dir == 3 && here->GetDirection() == 4) return 0;
         if (dir == 1 && here->GetDirection() == 0x40) return 0;

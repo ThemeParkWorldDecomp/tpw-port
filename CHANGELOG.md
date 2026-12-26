@@ -9,6 +9,7 @@
 - The pictures in `data/Init/512` are no longer required either, as with those in `data/Init/400` since 0.6.6: the game never reads them (its smallest start pictures are the 640 ones), so a disc where they differ or are missing no longer keeps Play locked
 - The launcher now counts the files Play needs: "772 of 773 needed files" on a card that is not ready, "Ready to play (all needed files matched)" on one that is. Before, one missing file could read as "799 of 817 confirmed", and "all files matched" stood beside "17 files of a different version (not used)"
 - A folder in a drop that the system does not let the launcher open is now named in the log file, with the reason, instead of being passed over without a word
+- Fixed the first person view stopping where a path meets a bridge or a tunnel in the SimCoaster/TPI mod's Arabian Nights, Land of Invention and Polar Zone worlds: you can now walk from the path over the bridges and through the tunnels, both ways
 
 ### Changes
 
