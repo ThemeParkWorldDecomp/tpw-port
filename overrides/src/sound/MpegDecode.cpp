@@ -176,6 +176,10 @@ void CMpegBase::get_sb_stereo(int32_t band, char (*alloc)[2], uint32_t (*scale)[
 // where something is allocated), then twelve granules of one sample per allocated band, converted with the multiplier table
 // and handed to PolySynth with the 32 (mono) or 64 (stereo) fractions; the output moves on by mChannels32 shorts a granule.
 int32_t CMpegBase::Decode_Layer1(int16_t* out) {
+    // TPW_PORT_FIX mpegscratch CMpegBase::Decode_Layer1 | Mac: the file's gMpegLayer1Alloc, gMpegLayer1Scale and gMpegLayer1Sample, shared by all decoders | Port: this call's own (nothing in them outlives a frame) | Why: two sounds decode at once here, on the game's thread (a new sound's first pull) and SDL's audio thread (the Mac decoded one at a time), and each wrote over the other's: wrong samples, or a crash
+    uint32_t gMpegLayer1Alloc[64] = {};
+    int32_t gMpegLayer1Scale[64] = {};
+    int32_t gMpegLayer1Sample[64] = {};
     float fraction[2][32];
     if (mChannels == 2) {
         for (int band = 0; band < 0x20; ++band) {
@@ -567,7 +571,10 @@ void CMpegBase::II_step_two(char* balloc, float (*fraction)[2][32], char* scale,
                 } else {
                     int32_t factorValue = *factor;
                     uint32_t group = GetBits(bits);
-                    const uint8_t* rows = MpegGroupTable(d) + group * 3;
+                    // TPW_PORT_FIX mpegscratch CMpegBase::II_step_two | Mac: a step without a group table (not 3, 5 or 9) reads the multiplier rows at 3 x group from address 0, which the Mac let it do | Port: row 0 for the three samples, a silent band | Why: a crash here; no table of the game has such a step
+                    static const uint8_t kSilentRows[3] = {0, 0, 0};
+                    const uint8_t* groups = MpegGroupTable(d);
+                    const uint8_t* rows = groups == nullptr ? kSilentRows : groups + group * 3;
                     slot[0] = MpegMultiplier(rows[0], factorValue);
                     slot[0x40] = MpegMultiplier(rows[1], factorValue);
                     slot[0x80] = MpegMultiplier(rows[2], factorValue);
@@ -633,7 +640,10 @@ void CMpegBase::II_step_twoMMX(int32_t* mulstab, char* balloc, int16_t (*fractio
                 } else {
                     int32_t factorValue = static_cast<int8_t>(*scale);
                     uint32_t group = GetBits(bits);
-                    const uint8_t* rows = MpegGroupTable(d) + group * 3;
+                    // TPW_PORT_FIX mpegscratch CMpegBase::II_step_twoMMX | Mac: a step without a group table (not 3, 5 or 9) reads the multiplier rows at 3 x group from address 0, which the Mac let it do | Port: row 0 for the three samples, a silent band | Why: a crash here; no table of the game has such a step
+                    static const uint8_t kSilentRows[3] = {0, 0, 0};
+                    const uint8_t* groups = MpegGroupTable(d);
+                    const uint8_t* rows = groups == nullptr ? kSilentRows : groups + group * 3;
                     slot[0] = static_cast<int16_t>(mulstab[factorValue + rows[0] * 0x40] >> 12);
                     slot[0x40] = static_cast<int16_t>(mulstab[factorValue + rows[1] * 0x40] >> 12);
                     slot[0x80] = static_cast<int16_t>(mulstab[factorValue + rows[2] * 0x40] >> 12);
@@ -669,6 +679,11 @@ void CMpegBase::II_step_twoMMX(int32_t* mulstab, char* balloc, int16_t (*fractio
 // here: both channels are coded in every subband. The output moves by mChannels32 shorts for each PolySynth call (not at all
 // when out is NULL).
 int32_t CMpegBase::Decode_Layer2(int16_t* out) {
+    // TPW_PORT_FIX mpegscratch CMpegBase::Decode_Layer2 | Mac: the file's gMpegL2Fraction, gMpegL2Scale, gMpegL2Alloc and gMpegL2Select, shared by all decoders | Port: this call's own (nothing in them outlives a frame) | Why: two sounds decode at once here, on the game's thread (a new sound's first pull) and SDL's audio thread (the Mac decoded one at a time), and each wrote over the other's: wrong samples, or a crash in II_step_two (tpw-port, a crash report from a Linux player)
+    float gMpegL2Fraction[3][2][32] = {};
+    uint8_t gMpegL2Scale[0xc0] = {};
+    int8_t gMpegL2Alloc[0x40] = {};
+    int8_t gMpegL2Select[0x40] = {};
     int32_t index;
     if (mLsf != 0) {
         index = 4;
@@ -772,6 +787,8 @@ void dct64(float* out0, float* out1, float* samples) {
     const float* kCos2 = cosines.c2;
     const float* kCos3 = cosines.c3;
     const float kCos4 = cosines.c4;
+    // TPW_PORT_FIX mpegscratch dct64 | Mac: the file's gMpegDctBuf, shared by all decoders | Port: this call's own (every word is written before it is read) | Why: two sounds decode at once here (see CMpegBase::Decode_Layer2), and each wrote over the other's: wrong samples (crackles)
+    float gMpegDctBuf[64];
     float* buf = gMpegDctBuf;
     const float* in = samples;
     buf[0] = in[0] + in[31];

@@ -590,6 +590,23 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   elseif(TPW_PORT_FIX)
     add_test(NAME sound_pools COMMAND tpw_host_sound_pools)
   endif()
+  # Two MPEG decoders at work on two threads at once (a new sound's first pull on the game's thread, the sounds already playing
+  # on SDL's audio thread; a crash report from a Linux player): each gives the samples it gives alone; and a layer II step
+  # without a group table is a silent band, not a read through a null pointer. The program builds the whole decoder of its src
+  # files (tests/host_sound_mpeg_threads_keep.cmake). The original's work areas are shared by all decoders (the Mac decoded one
+  # sample at a time), so ctest runs it only with the port's fixes; a build without them makes it, and it fails.
+  add_executable(tpw_host_sound_mpeg_threads ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_sound_mpeg_threads.cpp)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/tests/host_sound_mpeg_threads_keep.cmake)
+  list(TRANSFORM TPW_SOUND_MPEG_THREADS_SOURCES PREPEND ${TPW_DECOMP_DIR}/src/)
+  target_sources(tpw_host_sound_mpeg_threads PRIVATE ${TPW_SOUND_MPEG_THREADS_SOURCES})
+  target_include_directories(tpw_host_sound_mpeg_threads PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  target_link_libraries(tpw_host_sound_mpeg_threads PRIVATE Threads::Threads)
+  tpw_slice(TARGET tpw_host_sound_mpeg_threads NAME sound_mpeg_threads KEEP ${TPW_SOUND_MPEG_THREADS_KEEP})
+  if(tpw_platform_tests_skipped)
+    set_target_properties(tpw_host_sound_mpeg_threads PROPERTIES EXCLUDE_FROM_ALL ON)
+  elseif(TPW_PORT_FIX)
+    add_test(NAME sound_mpeg_threads COMMAND tpw_host_sound_mpeg_threads)
+  endif()
   # The PCM samples of a streaming bank played by an endless sentence, the bank's file left at its end (the crash in Land of
   # Invention): each sample's own bytes, no read past the pull buffer, the chain of one pull bounded. The program builds only
   # the pipes' and codecs' functions of their src files (tests/host_sound_wavfile_keep.cmake). The original reads from the
