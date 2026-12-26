@@ -15,6 +15,7 @@
 - The start-up and loading pictures of a disc that lacks one size's folder now show another size's pictures, with a line in the log, instead of stopping the game
 - Export logs and the log file now also hide your name where it is a folder's name outside your home folder: a drive a Linux desktop mounted (/media/name/drive), a folder on another disk (D:\name), and name@computer
 - Fixed a possible crash, or a sound stopping early, when the game opens a file while music, speech or another long sound is playing
+- Fixed macOS asking whether to reopen windows at every start after the launcher or the game had crashed, which held the start up until it was answered: the next start now goes straight on
 
 ### Changes
 

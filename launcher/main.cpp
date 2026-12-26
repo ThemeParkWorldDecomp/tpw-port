@@ -113,6 +113,7 @@
 #include "ui/theme.h"
 #include "ui/updater.h"
 #include "ui/window.h"
+#include "window_state.h"
 
 extern uint64_t gMslMacAddressHigh;   // src/game/ui/ui_graph.cpp: the upper half of the 32-bit words the deques keep
 
@@ -1856,6 +1857,8 @@ int LauncherMain(int argc, char** argv) {
     tpw::host_linux::DivideLikeTheMac();   // x86 traps what the Mac divides (host_linux.h)
 #endif
 #endif
+    // Before the arguments are read and before anything uses SDL: too late once the application exists (window_state.h).
+    if (const char* note = tpw::launcher::IgnoreSavedWindowState()) tpw::Log("%s", note);
     tpw::Config& config = tpw::config();
     int32_t resolution = kDefaultResolution;
     bool resolutionGiven = false;   // --resolution; without it the game starts at the size last saved from the options panel

@@ -344,7 +344,7 @@ if(TPW_BUILD_LAUNCHER AND (OpenGL_FOUND OR TPW_LINUX OR ANDROID) AND Python3_FOU
 
   add_library(tpw_launcher_objects OBJECT launcher/main.cpp launcher/app_bundle.cpp launcher/app_icon.cpp launcher/app_icon_standin.cpp launcher/asset_packs.cpp
               launcher/game_app.cpp launcher/game_app_mac.cpp launcher/game_app_win.cpp launcher/installed_icon.cpp launcher/pending_manual.cpp launcher/ps1_refresh.cpp launcher/tpi_refresh.cpp
-              launcher/static_init.cpp launcher/startup.cpp launcher/sam_originals.cpp)
+              launcher/static_init.cpp launcher/startup.cpp launcher/sam_originals.cpp launcher/window_state.cpp)
   if(ANDROID)
     target_sources(tpw_launcher_objects PRIVATE launcher/android/android_main.cpp launcher/android/android_import.cpp
                    platform/android/interface_scale.cpp platform/android/mobile_controls.cpp)
@@ -1836,6 +1836,15 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   target_include_directories(tpw_fill_notch_tests PRIVATE launcher ${TPW_INCLUDE_DIR})
   target_link_libraries(tpw_fill_notch_tests PRIVATE SDL3::SDL3)
   add_test(NAME fill_notch COMMAND tpw_fill_notch_tests)
+  # macOS asks no question about reopening windows after a crash (launcher/window_state.h): the setting is registered for the
+  # process, written nowhere, and makes no application; and LauncherMain does it before its arguments and SDL.
+  add_executable(tpw_window_state_tests launcher/tests/window_state_tests.cpp launcher/window_state.cpp)
+  target_include_directories(tpw_window_state_tests PRIVATE launcher)
+  if(APPLE)
+    target_link_libraries(tpw_window_state_tests PRIVATE "-framework AppKit" "-framework CoreFoundation")
+  endif()
+  add_test(NAME window_state COMMAND tpw_window_state_tests)
+  add_test(NAME window_state_first COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_window_state.py)
   # The launcher's icon where the installer put it (launcher/installed_icon.h): which application in Applications is the
   # installer's for this launcher, the Start menu shortcut's icon file, and the icon written again only when it changed.
   add_executable(tpw_installed_icon_tests launcher/tests/installed_icon_tests.cpp launcher/installed_icon.cpp launcher/game_app.cpp)
