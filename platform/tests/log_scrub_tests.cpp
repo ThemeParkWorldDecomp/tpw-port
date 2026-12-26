@@ -220,6 +220,57 @@ int main() {
         Check(got == want, "chunks: the smallest buffer gives the same text");
     }
 
+    // The account name outside the home: a whole folder's name in a path, a drive a Linux desktop mounted, name@computer.
+    {
+        tpw::ScrubInputs in;
+        in.homes = {"/home/sam"};
+        in.users = {"sam", "Sam Rivera"};
+        in.hosts = {"sams-tower"};
+        const tpw::ScrubIdentity linuxId = tpw::MakeScrubIdentity(in);
+        const tpw::ScrubIdentity* sam = &linuxId;
+        Expect(sam, "args: /media/sam/GAMES/tpw/tpw_launcher", "args: /media/<user>/<volume>/tpw/tpw_launcher");
+        Expect(sam, "args: /run/media/sam/GAMES/tpw/tpw_launcher --data /run/media/sam/GAMES/data",
+               "args: /run/media/<user>/<volume>/tpw/tpw_launcher --data /run/media/<user>/<volume>/data");
+        Expect(nullptr, "args: /media/jordan/1234-ABCD/x", "args: /media/<user>/<volume>/x");   // whoever it is
+        Expect(sam, "\"/media/sam/My Games/tpw\"", "\"/media/<user>/<volume>/tpw\"");
+        Expect(sam, "open /media/sam", "open /media/<user>");
+        Expect(sam, "args: /mnt/games/sam/tpw_launcher", "args: /mnt/games/<user>/tpw_launcher");
+        Expect(sam, "--data=/mnt/Sam/data", "--data=/mnt/<user>/data");
+        Expect(sam, "/mnt/My Games/sam/x, /srv/home/sam", "/mnt/My Games/<user>/x, /srv/home/<user>");
+        Expect(sam, "/var/home/sam/x and /opt/sam.", "/var/home/<user>/x and /opt/<user>.");
+        Expect(sam, "/mnt/Sam Rivera/tpw", "/mnt/<user>/tpw");
+        Expect(sam, "Z:\\games\\sam\\tpw and D:\\sam", "Z:\\games\\<user>\\tpw and D:\\<user>");
+        Expect(sam, "\"path\": \"D:\\\\games\\\\sam\\\\x\"", "\"path\": \"D:\\\\games\\\\<user>\\\\x\"");
+        Expect(sam, "~/old/sam/x ../sam/x ./sam ~/sam", "~/old/<user>/x ../<user>/x ./<user> ~/<user>");
+        Expect(sam, "/Volumes/Disk/sam/x", "/Volumes/<volume>/<user>/x");
+        Expect(sam, "ssh sam@sams-tower, sam@192.168.1.20", "ssh <user>@<computer>, <user>@<ip>");
+        Expect(sam, "ssh://sam@example.org/x", "ssh://<user>@example.org/x");
+        // Not the name: a word, a part of a folder's name, a path that begins at no root, a number.
+        Same(sam, "sam plays; same, sample, sam/pam and data/sam/x, 1/sam");
+        Same(sam, "/mnt/samples/x /mnt/sam-backup/x /mnt/sam.bak /usr/share/pam/x");
+        Same(sam, "sam@60 sam@1.5 /sam");
+        Same(sam, "/mnt/media/a/b and /media and /media/");
+
+        in = tpw::ScrubInputs{};
+        in.homes = {"/home/max"};
+        in.users = {"max"};
+        const tpw::ScrubIdentity maxId = tpw::MakeScrubIdentity(in);
+        Same(&maxId, "min/max 3/4, the max/min of /usr/lib min/max");
+        Same(&maxId, "/usr/share/3dsmax/x /opt/maximum");
+        Expect(&maxId, "/mnt/max/x min/max", "/mnt/<user>/x min/max");
+
+        in = tpw::ScrubInputs{};
+        in.homes = {"/home/games"};
+        in.users = {"games"};
+        const tpw::ScrubIdentity gamesId = tpw::MakeScrubIdentity(in);
+        Same(&gamesId, "/usr/share/games/tpw and /mnt/games/x");   // a name every system has folders of
+        Expect(&gamesId, "/home/games/x games@tower", "~/x <user>@tower");
+
+        const tpw::ScrubIdentity win = WindowsPlayer();
+        Expect(&win, "D:\\Games\\zo\xC3\xAB m\xC3\xBCller\\tpw", "D:\\Games\\<user>\\tpw");
+        Expect(&win, "\\\\DESKTOP-4F7Q2LM\\Zo\xC3\xAB M\xC3\xBCller\\x", "\\\\<computer>\\<user>\\x");
+    }
+
     // The log file: every line is scrubbed on its way in, the header too, and the old log files folded in at the first
     // launch; and Export logs scrubs once more.
     {

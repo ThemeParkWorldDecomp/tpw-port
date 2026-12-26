@@ -1556,7 +1556,7 @@ make_logged() {
 # <computer> (4 letters or more). Scrubbing again changes nothing. It mirrors platform/log_scrub.h. On Linux the home
 # is any /home/NAME where a path begins (~, as log_scrub.h has it) and /root when that is the home, and a removable
 # drive's folder, /run/media/NAME/LABEL or /media/NAME/LABEL, names the account and the drive as /Volumes/NAME names a
-# drive on a Mac, so it becomes /run/media/<user>/<volume> (a rule log_scrub.h does not have). /tmp needs none: the
+# drive on a Mac, so it becomes /run/media/<user>/<volume> (as log_scrub.h has it). /tmp needs none: the
 # temporary folder's name is not the account's there.
 scrub_tee() {
     TPW_S_LOG=$1 \

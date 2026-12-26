@@ -11,6 +11,9 @@
 - A folder in a drop that the system does not let the launcher open is now named in the log file, with the reason, instead of being passed over without a word
 - Fixed the first person view stopping where a path meets a bridge or a tunnel in the SimCoaster/TPI mod's Arabian Nights, Land of Invention and Polar Zone worlds: you can now walk from the path over the bridges and through the tunnels, both ways
 - Fixed the game crashing now and then when several sounds start at once (seen on Linux on entering Wonder Land; every system had the fault): each sound is now decoded with its own working memory, so sounds that start together also no longer crackle
+- Fixed the game stopping while it started, before the intro movies or right after the lobby, at a game size of 1280x720 and at other sizes between the ones its start-up pictures were made for (such as 1152x648 and 960x720). Once such a size was saved from the options panel, the game could not start again until it was changed. Every size the launcher and the options panel offer now starts
+- The start-up and loading pictures of a disc that lacks one size's folder now show another size's pictures, with a line in the log, instead of stopping the game
+- Export logs and the log file now also hide your name where it is a folder's name outside your home folder: a drive a Linux desktop mounted (/media/name/drive), a folder on another disk (D:\name), and name@computer
 
 ### Changes
 

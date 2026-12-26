@@ -3,6 +3,7 @@
 #include "path_text.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -114,8 +115,10 @@ ScrubInputs CollectScrubInputs() {
     if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &found) == 0 && found != nullptr) {
         if (found->pw_dir != nullptr) in.homes.push_back(found->pw_dir);
         if (found->pw_name != nullptr) in.users.push_back(found->pw_name);
+        // The person's name, which some give their drives and folders: the first of the field's comma-separated parts.
+        if (found->pw_gecos != nullptr) in.users.push_back(std::string(found->pw_gecos).substr(0, std::strcspn(found->pw_gecos, ",")));
     }
-    for (const char* variable : {"USER", "LOGNAME", "USERNAME"}) in.users.push_back(env(variable));
+    for (const char* variable : {"USER", "LOGNAME", "USERNAME", "SUDO_USER"}) in.users.push_back(env(variable));
     // The home as the file system names it (a link, a private/ prefix).
     for (size_t k = in.homes.size(); k-- > 0;) {
         std::error_code ec;
@@ -133,6 +136,22 @@ ScrubInputs CollectScrubInputs() {
             if (name != "." && name != "..") in.roots.push_back({"/Volumes/" + name, "/Volumes/<volume>"});
         }
         closedir(volumes);
+    }
+#else
+    // The drives a Linux desktop mounted for this account, whose names may hold spaces.
+    const std::vector<std::string> accounts = in.users;
+    for (const char* media : {"/media/", "/run/media/"}) {
+        for (const std::string& account : accounts) {
+            if (account.empty()) continue;
+            const std::string folder = media + account + "/";
+            DIR* drives = opendir(folder.c_str());
+            if (drives == nullptr) continue;
+            while (const dirent* drive = readdir(drives)) {
+                const std::string name = drive->d_name;
+                if (name != "." && name != "..") in.roots.push_back({folder + name, std::string(media) + "<user>/<volume>"});
+            }
+            closedir(drives);
+        }
     }
 #endif
 #endif
