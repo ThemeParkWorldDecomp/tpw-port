@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.7.1 (not released yet)
+
 ## 0.7.0 (2026-12-26)
 
 ### Bug Fixes
