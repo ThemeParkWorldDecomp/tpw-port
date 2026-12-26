@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (not released yet)
+## 0.7.0 (2026-12-26)
 
 ### Bug Fixes
 
@@ -9,9 +9,9 @@
 - The pictures in `data/Init/512` are no longer required either, as with those in `data/Init/400` since 0.6.6: the game never reads them (its smallest start pictures are the 640 ones), so a disc where they differ or are missing no longer keeps Play locked
 - The launcher now counts the files Play needs: "772 of 773 needed files" on a card that is not ready, "Ready to play (all needed files matched)" on one that is. Before, one missing file could read as "799 of 817 confirmed", and "all files matched" stood beside "17 files of a different version (not used)"
 - A folder in a drop that the system does not let the launcher open is now named in the log file, with the reason, instead of being passed over without a word
-- Fixed the first person view stopping where a path meets a bridge or a tunnel in the SimCoaster/TPI mod's Arabian Nights, Land of Invention and Polar Zone worlds: you can now walk from the path over the bridges and through the tunnels, both ways
-- Fixed the game crashing now and then when several sounds start at once (seen on Linux on entering Wonder Land; every system had the fault): each sound is now decoded with its own working memory, so sounds that start together also no longer crackle
-- Fixed the game stopping while it started, before the intro movies or right after the lobby, at a game size of 1280x720 and at other sizes between the ones its start-up pictures were made for (such as 1152x648 and 960x720). Once such a size was saved from the options panel, the game could not start again until it was changed. Every size the launcher and the options panel offer now starts
+- Fixed the first person view stopping where a path meets a bridge or a tunnel in the SimCoaster/TPI mod's Arabian Nights, Land of Invention and Polar Zone worlds: you can now walk from the path over the bridges and through the tunnels, both ways (Thanks slappyhead on Discord)
+- Fixed the game crashing now and then when several sounds start at once (seen on Linux on entering Wonder Land; every system had the fault): each sound is now decoded with its own working memory, so sounds that start together also no longer crackle (Thanks RetroGamer02 on Discord)
+- Fixed the game stopping while it started, before the intro movies or right after the lobby, at a game size of 1280x720 and at other sizes between the ones its start-up pictures were made for (such as 1152x648 and 960x720). Once such a size was saved from the options panel, the game could not start again until it was changed. Every size the launcher and the options panel offer now starts (Thanks RetroGamer02 on Discord)
 - The start-up and loading pictures of a disc that lacks one size's folder now show another size's pictures, with a line in the log, instead of stopping the game
 - Export logs and the log file now also hide your name where it is a folder's name outside your home folder: a drive a Linux desktop mounted (/media/name/drive), a folder on another disk (D:\name), and name@computer
 - Fixed a possible crash, or a sound stopping early, when the game opens a file while music, speech or another long sound is playing
