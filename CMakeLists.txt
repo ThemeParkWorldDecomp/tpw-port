@@ -648,6 +648,18 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   elseif(TPW_PORT_FIX)
     add_test(NAME map_quit COMMAND tpw_host_map_quit)
   endif()
+  # The colours of the sky's cloud layers (yellow or magenta clouds): each grid point has the colour of its pixel of the
+  # sky's colour picture. The program builds the real converter and only CSky::InitColors of src/engine/tb_sky.cpp. The
+  # original draws them so too, so ctest runs it with and without the port's fixes.
+  add_executable(tpw_host_sky_colours ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_sky_colours.cpp ${TPW_DECOMP_DIR}/src/engine/tb_sky.cpp
+                 ${TPW_DECOMP_DIR}/platform/upixels.cpp)
+  target_include_directories(tpw_host_sky_colours PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  tpw_slice(TARGET tpw_host_sky_colours NAME sky_colours SOURCES engine/tb_sky.cpp KEEP __ZN4CSky10InitColorsEv)   # CSky::InitColors()
+  if(tpw_platform_tests_skipped)
+    set_target_properties(tpw_host_sky_colours PROPERTIES EXCLUDE_FROM_ALL ON)
+  else()
+    add_test(NAME sky_colours COMMAND tpw_host_sky_colours)
+  endif()
   # A sound bank's reference count raised by the game and lowered by SDL's audio thread at once: no change lost. The program
   # builds src/bullfrog/TbRefRelease.cpp whole (it holds only the count). The original counts with a plain load and store, so
   # ctest runs it only with the port's fixes; a build without them makes it, and it fails.

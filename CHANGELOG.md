@@ -2,6 +2,10 @@
 
 ## 0.6.7 (not released yet)
 
+### Bug Fixes
+
+- Fixed the clouds overhead having the wrong colours in every park, such as yellow in Lost Kingdom and magenta in Land of Invention: the sky now has the original's colours (Thanks @BlueDragon992, tpw-port #141)
+
 ## 0.6.6 (2026-12-25)
 
 ### Bug Fixes
