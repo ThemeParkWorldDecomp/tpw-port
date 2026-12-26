@@ -1926,14 +1926,15 @@ void CheckWindowsTexts() {
     const EditionStatus& us = SlotStatus(all, 0);
     Check(us.edition == assets::kEditionUsPc && us.unlocked, "SlotStatus: the US Windows edition shows when ready");
     Check(SlotStatus(all, 1).edition == assets::kEditionEurPc, "SlotStatus: the European Windows edition shows when ready");
-    CheckEq(DescribeSlot(all, 0).state, "Ready to play (all files matched)", "US Windows tile state");
+    CheckEq(DescribeSlot(all, 0).state, "Ready to play (all needed files matched)", "US Windows tile state");
     CheckEq(DescribeSlot(all, 0).detail, Files(us.filesPresent) + " confirmed; no Mac bonus rides", "US Windows tile detail");
     ResultText r = DescribeResult(report, before);
-    CheckEq(r.headline, "Ready to play (all files matched): the US edition (Windows disc) and the European edition (Windows disc)",
+    CheckEq(r.headline, "Ready to play (all needed files matched): the US edition (Windows disc) and the European edition "
+                        "(Windows disc)",
             "Windows discs headline");
     Check(r.lines.back() == "Drop more discs any time.", "a result ends with: drop more discs any time");
-    Check(r.good && r.lines.size() >= 2 && r.lines[0] == "US edition (Windows disc): ready to play (all files matched)" &&
-              r.lines[1] == "European edition (Windows disc): ready to play (all files matched)",
+    Check(r.good && r.lines.size() >= 2 && r.lines[0] == "US edition (Windows disc): ready to play (all needed files matched)" &&
+              r.lines[1] == "European edition (Windows disc): ready to play (all needed files matched)",
           "Windows discs: a line a tile");
 
     // the Mac CD then: the Mac editions show again, and the European one is named alone
@@ -1944,11 +1945,11 @@ void CheckWindowsTexts() {
     b.AllStatuses(all);
     Check(SlotStatus(all, 0).edition == assets::kEditionUs && SlotStatus(all, 1).edition == assets::kEditionEur,
           "SlotStatus: a ready Mac edition goes first");
-    CheckEq(DescribeResult(report, before).headline, "Ready to play (all files matched): the US edition and the European edition",
+    CheckEq(DescribeResult(report, before).headline, "Ready to play (all needed files matched): the US edition and the European edition",
             "Mac CD after the Windows discs");
     // both editions dropped together: the Windows one is not named beside the Mac one of its tile
     for (int i = 0; i < 6; ++i) before[i] = EditionStatus();
-    CheckEq(DescribeResult(report, before).headline, "Ready to play (all files matched): the US edition and the European edition",
+    CheckEq(DescribeResult(report, before).headline, "Ready to play (all needed files matched): the US edition and the European edition",
             "Mac and Windows discs together");
 
     // partial: the one with more files shows, and its missing files name its own disc
@@ -1970,8 +1971,7 @@ void CheckWindowsTexts() {
     Check(LooksLikeFirstRelease(first, before), "the first release is recognised");
     Check(!LooksLikeOlderPressing(first, before), "the first release is not an older European pressing");
     ResultText fr = DescribeResult(first, before);
-    CheckEq(fr.headline, "First release, " + FormatCount(usPc.filesPresent) + " of " + FormatCount(usPc.files) +
-                             " confirmed", "first release headline");
+    CheckEq(fr.headline, "First release, " + NeededCount(usPc) + " confirmed", "first release headline");
     Check(!fr.good && fr.lines.size() >= 3 &&
               fr.lines[1] == "Install it on Windows, apply EA's official v2.0 patch, then drag in the installed game "
                              "folder together with the CD (the music and films stay on the CD).",
@@ -2043,11 +2043,11 @@ void CheckWindowsTexts() {
     Check(eurTile.edition == assets::kEditionEurPc && !eurTile.unlocked, "the European tile shows its Windows edition");
     Check(LooksLikeOlderPressing(older, before), "the older pressing after a damaged film is recognised");
     ResultText orr = DescribeResult(older, before);
-    CheckEq(orr.headline, "Older pressing, " + FormatCount(eurTile.filesPresent) + " of " + FormatCount(eurTile.files) +
-                              " confirmed", "older pressing headline: the European tile's counts");
+    CheckEq(orr.headline, "Older pressing, " + NeededCount(eurTile) + " confirmed",
+            "older pressing headline: the European tile's counts");
     bool tile = false, newer = false;
     for (const std::string& line : orr.lines) {
-        tile = tile || line == "US edition (Windows disc): ready to play (all files matched)";
+        tile = tile || line == "US edition (Windows disc): ready to play (all needed files matched)";
         newer = newer || line == "A European PC CD from 2000 or later has every file in the version used.";
         Check(line != filmLine, "older pressing: the film is in place, so not named");
     }
@@ -2197,7 +2197,7 @@ void CheckTexts() {
     EditionStatus empty = b.Status(assets::kEditionEur);
     Check(empty.required > 0 && empty.files > 0, "the manifest lists European files");
     TileText t = DescribeTile(empty);
-    CheckEq(t.state, Files(empty.files) + " to find", "empty tile state");
+    CheckEq(t.state, FormatCount(empty.needed) + " needed files to find", "empty tile state");
     CheckEq(t.detail, "Drag in " + DiscsNeeded(empty) + " to unlock", "empty tile detail");
 
     EditionStatus before[6];
@@ -2209,16 +2209,16 @@ void CheckTexts() {
     Check(LooksLikeOlderPressing(report, before), "an older pressing is recognised");
     Check(!LooksLikeFirstRelease(report, before), "an older European pressing is not the US first release");
     ResultText r = DescribeResult(report, before);
-    CheckEq(r.headline, "Older pressing, " + FormatCount(eur.filesPresent) + " of " + FormatCount(eur.files) + " confirmed",
+    CheckEq(r.headline, "Older pressing, " + NeededCount(eur) + " confirmed",
             "older pressing headline");
     std::printf("older pressing (scripted): %s\n", r.headline.c_str());
-    CheckEq(DescribeTile(eur).state, FormatCount(eur.filesPresent) + " of " + FormatCount(eur.files) + " confirmed",
+    CheckEq(DescribeTile(eur).state, NeededCount(eur),
             "partial tile state");
 
     b.FillAll(assets::kEditionEur);
     EditionStatus full = b.Status(assets::kEditionEur);
     Check(full.unlocked, "a full European folder unlocks");
-    CheckEq(DescribeTile(full).state, "Ready to play (all files matched)", "unlocked tile state");
+    CheckEq(DescribeTile(full).state, "Ready to play (all needed files matched)", "unlocked tile state");
     CheckEq(DescribeTile(full).detail, Files(full.filesPresent) + " confirmed", "unlocked tile detail");
 
     // a damaged container: the result names the file and the reason, and is not "nothing new"
@@ -5604,15 +5604,179 @@ void CheckKeepSettings(const std::string& screens) {
 
 }  // namespace
 
+// What a card and a result say of an edition's files, in every case: the optional ones (a manifest record that is neither
+// required nor a film, such as the start pictures of data/Init/400 and 512) never make "all ... matched" false beside
+// "of a different version", nor a count that reads as more missing than Play waits for. A Mac font is its resource fork (the
+// file itself is empty): one without it is a needed file still missing, never "741 of 741 needed files" on a locked card.
+void CheckNeededCounts() {
+    const ManifestRecord* records = assets::ManifestRecords();
+    enum What { None, One, Half, All, Owners };
+    struct Case {
+        const char* name;
+        What optional;      // the optional files the drop lacks
+        bool differ;        // they, and the needed ones it lacks, are there in another version
+        What needed;        // the needed files it lacks (All: every second one)
+        bool film;          // it lacks an intro film
+        What forks = None;  // the Mac fonts' resource forks it lacks (Owners: all of them, and the fonts too)
+    };
+    const Case cases[] = {
+        {"all matched", None, false, None, false},
+        {"optional differ", All, true, None, false},
+        {"optional absent", All, false, None, false},
+        {"one optional absent", One, false, None, false},
+        {"one needed missing", None, false, One, false},
+        {"one needed differs", None, true, One, false},
+        {"many missing", None, false, All, false},
+        {"optional differ, one needed missing", All, true, One, false},
+        {"optional absent, one needed missing", All, false, One, false},
+        {"optional absent, many missing", All, false, All, false},
+        {"a film missing", None, false, None, true},
+        {"optional differ, a film missing", All, true, None, true},
+        {"a film and one needed missing", None, false, One, true},
+        {"one font's fork missing", None, false, None, false, One},
+        {"half the fonts' forks missing", None, false, None, false, Half},
+        {"all the fonts' forks missing", None, false, None, false, All},
+        {"all the fonts' forks differ", None, true, None, false, All},
+        {"the fonts and their forks missing", None, false, None, false, Owners},
+        {"all the fonts' forks and one needed missing", None, false, One, false, All},
+        {"optional absent, all the fonts' forks missing", All, false, None, false, All},
+        {"a film and all the fonts' forks missing", None, false, None, true, All},
+    };
+    for (Edition e : {assets::kEditionUs, assets::kEditionEur, assets::kEditionUsPc, assets::kEditionEurPc}) {
+        std::vector<size_t> needed, optional, films, forks;
+        std::map<std::string, size_t> forkOf;   // a font to its fork's record
+        for (size_t i = 0; i < assets::ManifestRecordCount(); ++i) {
+            const ManifestRecord& r = records[i];
+            if (!(r.editions & e)) continue;
+            if (SideFile(r)) {
+                if (!(r.flags & assets::kFlagRequired)) continue;
+                const std::string dest = r.dest;
+                forks.push_back(i);
+                forkOf[dest.substr(0, dest.rfind('.'))] = i;
+                continue;
+            }
+            if (r.group == assets::kGroupMovies) films.push_back(i);
+            else (r.flags & assets::kFlagRequired ? needed : optional).push_back(i);
+        }
+        const bool windows = assets::IsWindowsEdition(e);
+        CheckEq(FormatCount(forks.size()), windows ? "0" : "17", std::string("the fonts' forks: ") + assets::EditionName(e));
+        for (const Case& c : cases) {
+            if (c.forks != None && forks.empty()) continue;
+            const std::string at = std::string(assets::EditionName(e)) + ", " + c.name;
+            std::set<size_t> lack;
+            ImportReport report;
+            auto drop = [&](size_t i) {
+                lack.insert(i);
+                if (c.differ && records[i].group != assets::kGroupMovies) report.differentVersions.push_back(records[i].dest);
+            };
+            for (size_t k = 0; k < optional.size() && c.optional != None; ++k)
+                if (c.optional == All || k == 0) drop(optional[k]);
+            for (size_t k = 0; k < needed.size() && c.needed != None; ++k)
+                if (c.needed == All ? k % 2 == 0 : k == 0) drop(needed[k]);
+            for (size_t k = 0; k < forks.size() && c.forks != None; ++k)
+                if (c.forks == One ? k == 0 : c.forks != Half || k % 2 == 0) drop(forks[k]);
+            size_t missing = 0, onPc = 0;   // onPc: of them, those the European PC CD has
+            for (size_t i : needed) {
+                onPc += lack.count(i) && records[i].source == assets::kSourcePcCd;
+                const auto fork = forkOf.find(records[i].dest);
+                if (c.forks == Owners && fork != forkOf.end()) drop(i);
+                missing += lack.count(i) || (fork != forkOf.end() && lack.count(fork->second));
+            }
+            if (c.film)
+                for (size_t i : films)
+                    if (std::string(records[i].dest).find("/jug.") != std::string::npos) drop(i);
+            FakeBackend b;
+            EditionStatus before[6];
+            b.AllStatuses(before);
+            b.Fill(e, [&](size_t i, const ManifestRecord&) { return !lack.count(i); });
+            b.AllStatuses(report.status);
+            report.written = b.CountFiles(e);
+            const EditionStatus& s = report.status[StatusIndex(e)];
+            const TileText tile = DescribeTile(s);
+            const ResultText result = DescribeResult(report, before);
+            Check(s.needed == needed.size() && s.neededPresent == needed.size() - missing, "needed files counted: " + at);
+            Check(s.unlocked == (missing == 0) && s.unlocked == (NeededShare(s) == 1.0f), "ready when none is missing: " + at);
+            Check(s.unlocked == (s.neededPresent == s.needed), "every needed file there is ready, and only that: " + at);
+            Check(s.missingFiles[assets::kSourceMacCd] + s.missingFiles[assets::kSourcePcCd] == missing + c.film,
+                  "the files still missing are those the count lacks: " + at);
+            const std::string count = FormatCount(needed.size() - missing) + " of " + FormatCount(needed.size()) +
+                                      " needed files";
+            const std::string ready = c.film ? "eady to play (files missing, minimal effect)"
+                                             : "eady to play (all needed files matched)";
+            CheckEq(tile.state, missing ? count : "R" + ready, "tile: " + at);
+            if (!missing)
+                Check(tile.detail.find(Files(s.filesPresent) + " confirmed") == 0, "tile detail: " + at + ": " + tile.detail);
+            const GameDataRow row =
+                GameDataRows(report.status, {}, {})[e == assets::kEditionEur || e == assets::kEditionEurPc ? 1 : 0];
+            Check(row.unlocked == (missing == 0) && row.fraction == NeededShare(s), "the About box's bar: " + at);
+            if (missing) CheckEq(row.line, count + " confirmed. " + tile.detail, "the About box's line: " + at);
+            else Check(row.line.find(Files(s.filesPresent) + " confirmed") != std::string::npos,
+                       "the About box's line: " + at + ": " + row.line);
+            const std::string label = std::string(EditionTitle(e)) + (windows ? " (Windows disc)" : "");
+            std::string all = result.headline;
+            for (const std::string& line : result.lines) all += "\n" + line;
+            Check(all.find("\n" + label + ": " + (missing ? count + " confirmed" : "r" + ready) + "\n") != std::string::npos,
+                  "result line: " + at + ":\n" + all);
+            Check(result.good == (missing == 0) && all.find("all files matched") == std::string::npos, "result: " + at);
+            if (c.forks != None) {
+                const std::string pc = "the European PC CD", mac = "the US Mac CD";
+                const std::string where = onPc ? FormatCount(onPc) + " on " + pc + " and " + FormatCount(missing + c.film - onPc)
+                                          : missing + c.film == 1 ? "it is" : "they are";
+                CheckEq(tile.detail, "Drag in " + (onPc ? pc + " and " : "") + mac + " to unlock",
+                        "the disc that has the forks: " + at);
+                CheckEq(result.headline, Files(missing + c.film) + " still missing: " + where + " on " + mac,
+                        "result headline: " + at);
+            }
+            const size_t others = report.differentVersions.size();
+            if (result.headline.find("Older pressing, ") == 0)
+                CheckEq(result.headline, "Older pressing, " + count + " confirmed", "older pressing headline: " + at);
+            else
+                Check((all.find("\n" + Files(others) + " of a different version (not used)\n") != std::string::npos) ==
+                          (others > 0), "the other versions: " + at + ":\n" + all);
+            std::printf("  %-52s %s | %s\n", at.c_str(), tile.state.c_str(), result.headline.c_str());
+        }
+        if (forks.empty()) continue;
+        // A drop that brings forks alone, first some and then the rest: no file of its own is new, and the edition's line
+        // still says how far it is.
+        const std::string at = std::string(assets::EditionName(e)) + ", forks alone";
+        FakeBackend b;
+        EditionStatus before[6];
+        b.Fill(e, [&](size_t i, const ManifestRecord&) { return std::find(forks.begin(), forks.end(), i) == forks.end(); });
+        b.AllStatuses(before);
+        for (const size_t left : {size_t(8), size_t(0)}) {
+            ImportReport report;
+            b.Fill(e, [&](size_t i, const ManifestRecord&) {
+                const auto fork = std::find(forks.begin(), forks.end(), i);
+                return fork != forks.end() && static_cast<size_t>(forks.end() - fork) > left;
+            });
+            b.AllStatuses(report.status);
+            report.written = left ? forks.size() - left : 8;
+            const ResultText result = DescribeResult(report, before);
+            const std::string line = std::string(EditionTitle(e)) + ": " +
+                                     (left ? FormatCount(needed.size() - left) + " of " + FormatCount(needed.size()) +
+                                                 " needed files confirmed"
+                                           : "ready to play (all needed files matched)");
+            Check(std::find(result.lines.begin(), result.lines.end(), line) != result.lines.end(),
+                  at + ", " + FormatCount(left) + " left: no line \"" + line + "\" under \"" + result.headline + "\"");
+            std::copy(std::begin(report.status), std::end(report.status), std::begin(before));
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     bool languageOnly = false, headlinesOnly = false;
     std::string dir;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--language-only") languageOnly = true;
         else if (std::string(argv[i]) == "--headlines-only") headlinesOnly = true;
+        else if (std::string(argv[i]) == "--counts-only") {   // the file counts' texts alone, likewise
+            CheckNeededCounts();
+            std::printf("%d checks, %d failures\n", g_checks, g_failures);
+            return g_failures ? 1 : 0;
+        }
         else if (dir.empty()) dir = argv[i];
         else {
-            std::fprintf(stderr, "usage: %s [--language-only | --headlines-only] [screens-directory]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--language-only | --headlines-only | --counts-only] [screens-directory]\n", argv[0]);
             return 1;
         }
     }
@@ -5627,6 +5791,7 @@ int main(int argc, char** argv) {
 
     if (!languageOnly && !headlinesOnly) {
         CheckTexts();
+        CheckNeededCounts();
         CheckNoProgram(dir);
         CheckKeepSettings(dir);
     }

@@ -92,10 +92,11 @@ MAC_TUNING = ("data/med.sam", "data/sound.sam")
 # The two Japanese logo films, which the program never opens (it opens Data:Movies:bf.mov and the eight intro films)
 # and no PC CD has: written when found, not required.
 UNOPENED_FILMS = ("data/Movies/bfj.mov", "data/Movies/BFj2.mov")
-# The European disc's 400 pixel wide start pictures, which the game never reads: CSplash::Init takes the folder of a screen
-# 640 to 1024 wide (src/engine/tb_splash.cpp). Pressings differ in them (tpw-port, Discord, 2026-12: a 2005 disc lacked
-# only these 17), so they are written when found, not required.
-UNREAD_PICTURES = "data/init/400/"
+# The PC discs' 400 and 512 pixel wide start pictures (400 on the European ones only), which the game never reads:
+# CSplash::Init (src/engine/tb_splash.cpp), the only reader of data/init, takes the folder of a screen 640 to 1024 wide and
+# 640 for any other width, a 512x384 or 400x300 screen's too. Pressings differ in them (tpw-port, Discord, 2026-12: a
+# 2005 disc lacked only the 17 of 400), so they are written when found, not required.
+UNREAD_PICTURES = ("data/init/400/", "data/init/512/")
 
 LANG_DEST_FOLDER = "lang"
 # The original's spellings of the languages (FS_Registry.cpp), in the order of the table.

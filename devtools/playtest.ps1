@@ -101,7 +101,7 @@ try {
   Write-Output "playtest: $version"
 
   # 1. The verifier: --import with the given paths, or with an empty folder (nothing to import), prints the status of each
-  # edition in the data folder ("import: us: unlocked, 770 of 770 required files").
+  # edition in the data folder ("import: us: unlocked, N of N required files").
   $nothing = Join-Path $work 'nothing'
   New-Item -ItemType Directory -Force -Path $nothing | Out-Null
   $paths = if ($Import.Count -gt 0) { $Import } else { @($nothing) }

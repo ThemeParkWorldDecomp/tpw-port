@@ -92,17 +92,23 @@ std::string MissingText(const assets::EditionStatus& status);
 std::string WindowsEditionNote(assets::Edition edition);
 
 struct TileText {
-    std::string state;   // ReadyLabel, "715 of 845 confirmed", "Locked"
+    std::string state;   // ReadyLabel, "715 of 791 needed files", "Locked"
     std::string detail;  // "1,683 files confirmed", "Drag in the US Mac CD to unlock", ...
 };
+// How far an edition that is not ready yet is, "772 of 773 needed files": the files Play waits for only, not the optional
+// ones (a pressing's own copies of those are "of a different version") or the films, which Play does without. Short, so
+// that it fits a tile of the smallest window; a longer line adds "confirmed".
+std::string NeededCount(const assets::EditionStatus& status);
+// The same as a share of 1, for the badge's ring: 1 when the edition is ready.
+float NeededShare(const assets::EditionStatus& status);
 TileText DescribeTile(const assets::EditionStatus& status);
 // GREEN every file in place (edited settings the game reads included), ORANGE ready with a gap that does not block
 // Play (an intro film, a repaired settings file), RED a file the game needs is missing.
 enum class CardState { Green, Orange, Red };
 CardState EditionCardState(const assets::EditionStatus& status);
-// A ready edition's state (the maintainer, 2026-11-19): "Ready to play (all files matched)" when green; orange, "Ready to play
-// (files repaired, minimal effect)" when its only gaps are repaired settings files, else "Ready to play (files missing,
-// minimal effect)". `inLine`: with a small r, inside a line ("US edition: ready to play (all files matched)").
+// A ready edition's state (the maintainer, 2026-11-19): "Ready to play (all needed files matched)" when green; orange, "Ready
+// to play (files repaired, minimal effect)" when its only gaps are repaired settings files, else "Ready to play (files
+// missing, minimal effect)". `inLine`: with a small r, in a line ("US edition: ready to play (all needed files matched)").
 std::string ReadyLabel(const assets::EditionStatus& status, bool inLine = false);
 // A ready edition's gaps and kept edits, for its tile: "; 1 intro film missing, skipped; your edited settings kept".
 std::string GapsText(const assets::EditionStatus& status);
@@ -127,8 +133,8 @@ bool LooksLikeDisc(const assets::ImportReport& report);
 // A European folder that a drop left partial, with files of another content where the manifest expects its own: the
 // older pressing of the PC CD. The drop confirmed more European files than US Windows ones (`before`: the six
 // statuses from before it), and it is neither a translated disc nor a translation pack alone. Reported as "Older
-// pressing, <n> of <files> confirmed" with the Status counts of the edition the European tile shows (SlotStatus). Not
-// the US Windows CD's first release (LooksLikeFirstRelease), which leaves the European folders partial too.
+// pressing, <n> of <needed> needed files confirmed" with the Status counts of the edition the European tile shows
+// (SlotStatus). Not the US Windows CD's first release (LooksLikeFirstRelease), which leaves the European folders partial too.
 bool LooksLikeOlderPressing(const assets::ImportReport& report, const assets::EditionStatus before[6]);
 // The US Windows CD's first release (1.0, ImportReport::firstRelease): the US Windows folder is left partial, with
 // files of another version, and the drop confirmed more of its files than of the European Windows folder's. The game

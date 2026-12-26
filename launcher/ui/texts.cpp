@@ -276,7 +276,8 @@ int ReadyRank(const EditionStatus& s) {
     return s.gaps.empty() ? 0 : s.gaps.size() == s.repaired ? 1 : 2;
 }
 
-const char* const kReadyWords[3] = {"Ready to play (all files matched)", "Ready to play (files repaired, minimal effect)",
+const char* const kReadyWords[3] = {"Ready to play (all needed files matched)",
+                                    "Ready to play (files repaired, minimal effect)",
                                     "Ready to play (files missing, minimal effect)"};
 
 // "ready to play (...)", inside a line
@@ -305,6 +306,14 @@ std::string GapsText(const EditionStatus& s) {
     return out;
 }
 
+std::string NeededCount(const EditionStatus& s) {
+    return FormatCount(s.neededPresent) + " of " + FormatCount(s.needed) + " needed files";
+}
+
+float NeededShare(const EditionStatus& s) {
+    return s.needed ? static_cast<float>(s.neededPresent) / static_cast<float>(s.needed) : 0.0f;
+}
+
 TileText DescribeTile(const EditionStatus& s) {
     TileText t;
     if (s.required == 0) {
@@ -319,10 +328,10 @@ TileText DescribeTile(const EditionStatus& s) {
         // a gap is filled by the next drop; "Drag in" says it on a card that is not ready yet
         if (!s.gaps.empty()) t.detail += std::string(". ") + kDropMore;
     } else if (s.present == 0) {
-        t.state = Files(s.files) + " to find";
+        t.state = FormatCount(s.needed) + (s.needed == 1 ? " needed file" : " needed files") + " to find";
         t.detail = "Drag in " + DiscsNeeded(s) + " to unlock";
     } else {
-        t.state = FormatCount(s.filesPresent) + " of " + FormatCount(s.files) + " confirmed";
+        t.state = NeededCount(s);
         t.detail = "Drag in " + DiscsNeeded(s) + " to unlock";
     }
     return t;
@@ -500,7 +509,7 @@ ResultText DescribeResult(const ImportReport& report, const EditionStatus before
 
     if (firstRelease) {
         const EditionStatus& us = after[StatusIndex(assets::kEditionUsPc)];
-        r.headline = "First release, " + FormatCount(us.filesPresent) + " of " + FormatCount(us.files) + " confirmed";
+        r.headline = "First release, " + NeededCount(us) + " confirmed";
         r.lines.push_back("This US Windows CD is the first release of the game (1.0). " +
                           Files(PressingDifferences(report)) + " on it are another version (not used).");
         if (!report.translations.empty()) r.lines.push_back(kTranslatedLine);
@@ -511,7 +520,7 @@ ResultText DescribeResult(const ImportReport& report, const EditionStatus before
     } else if (LooksLikeOlderPressing(report, before)) {
         // The counts of the tile's edition (SlotStatus), as the tile shows them.
         const EditionStatus& eur = SlotStatus(after, 1);
-        r.headline = "Older pressing, " + FormatCount(eur.filesPresent) + " of " + FormatCount(eur.files) + " confirmed";
+        r.headline = "Older pressing, " + NeededCount(eur) + " confirmed";
         r.lines.push_back("This European PC CD is an older pressing. " + Files(PressingDifferences(report)) +
                           " on it are a different version (not used).");
         std::string missing = MissingText(eur);
@@ -635,14 +644,14 @@ ResultText DescribeResult(const ImportReport& report, const EditionStatus before
         bool changed = false;
         for (assets::Edition e : {kEditions[slot], WindowsEdition(slot)}) {
             const int i = StatusIndex(e);
-            changed = changed || after[i].filesPresent != before[i].filesPresent || after[i].unlocked != before[i].unlocked;
+            changed = changed || after[i].filesPresent != before[i].filesPresent ||
+                      after[i].neededPresent != before[i].neededPresent || after[i].unlocked != before[i].unlocked;
         }
         if (!changed && !(report.written == 0 && report.alreadyThere > 0 && shown.filesPresent > 0)) continue;
         if (shown.unlocked)
             r.lines.push_back(EditionLabel(shown.edition) + ": " + ReadyLabel(shown, true));
         else
-            r.lines.push_back(EditionLabel(shown.edition) + ": " + FormatCount(shown.filesPresent) + " of " +
-                              FormatCount(shown.files) + " files confirmed");
+            r.lines.push_back(EditionLabel(shown.edition) + ": " + NeededCount(shown) + " confirmed");
     }
     for (const std::string& line : report.playStation) r.lines.push_back(line);
     for (const std::string& line : report.themeParkInc) r.lines.push_back(line);

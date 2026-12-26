@@ -31,8 +31,10 @@ the Mac code reads:
 
 and written as WORK/extracted/tpw-eur/Theme Park Data/data. The Mac data folder defaults to the one import_originals.py
 writes (WORK/extracted/disc-hfs/Theme Park Data). Every file written is then checked against the SHA-256 list at the
-end of this script. Nothing is written outside --to; the work folder (--to/.import_eur-*) is deleted at the end. A
-folder that is already there is left alone unless --replace is given.
+end of this script. A file the launcher's manifest (assets/manifest_data.inc) does not require, such as the pictures of
+data/Init/400 the game never reads, may differ or be missing: it is named and the folder is still good. Nothing is
+written outside --to; the work folder (--to/.import_eur-*) is deleted at the end. A folder that is already there is left
+alone unless --replace is given.
 
 Python 3.8 or later and nothing else: the image is read directly. A file name Windows cannot hold (a ':' or a carriage
 return in it) is not written and not checked; the game does not read any.
@@ -43,6 +45,7 @@ the written game folder (or raises EurImportError).
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import struct
 import sys
@@ -55,6 +58,10 @@ SECTOR = 2048
 RAW_SECTOR = 2352                       # a raw CD sector: 12 sync bytes, 4 header bytes, then the data
 SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
 SIDE_FILES = (".rsrc", ".finfo")
+_TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The launcher's manifest: beside devtools/, or in the port's tpw-decomp submodule.
+MANIFEST = next((p for p in (os.path.join(_TOP, *way, "assets", "manifest_data.inc") for way in ((), ("tpw-decomp",)))
+                 if os.path.isfile(p)), "")
 MAC_TUNING = ("med.sam", "sound.sam")
 INSTALLER_FILES = (("English/Meshes/English", (".md2",)), ("English/Filter/English", (".txt",)))
 
@@ -319,12 +326,39 @@ def listing(game_dir):
     return sorted(out)
 
 
-def check(game_dir):
-    """The relative paths that are missing, extra or different against EXPECTED (empty when the folder is right)."""
+def compare(game_dir):
+    """(bad, optional): the relative paths that are missing, extra or different against EXPECTED (empty when the folder is
+    right), and those that are missing or different but that the manifest does not require, so the folder is good without."""
     want = dict(_expected())
     have = dict(listing(game_dir))
-    bad = sorted(p for p in want if have.get(p) != want[p])
-    return bad + sorted(p for p in have if p not in want)
+    off = sorted(p for p in want if have.get(p) != want[p])
+    may = _not_required() if off else frozenset()
+    bad = [p for p in off if p not in may] + sorted(p for p in have if p not in want)
+    return bad, [p for p in off if p in may]
+
+
+def check(game_dir):
+    """compare's first list; the files of the second one are named on stderr."""
+    bad, optional = compare(game_dir)
+    if optional:
+        print("import_eur: not needed to play, but different from the list or missing (%d): %s%s"
+              % (len(optional), ", ".join(optional[:10]), ", ..." if len(optional) > 10 else ""), file=sys.stderr)
+    return bad
+
+
+def _not_required():
+    """The European edition's files without kFlagRequired in the launcher's manifest, the one list of what the game can do
+    without (devtools/make_manifest.py writes it). Without the manifest every file is needed."""
+    try:
+        with open(MANIFEST, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return frozenset()
+    flags = {}
+    for dest, rest in re.findall(r'^\s*\{"((?:[^"\\]|\\.)*)",(.*)\},\s*$', text, re.M):
+        if re.search(r"\bkEditionEur\b", rest):
+            flags[dest] = flags.get(dest, False) or re.search(r"\bkFlagRequired\b", rest) is not None
+    return frozenset(p for p, required in flags.items() if not required)
 
 
 def _expected():

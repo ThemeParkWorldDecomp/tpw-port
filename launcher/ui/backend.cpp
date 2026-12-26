@@ -23,6 +23,7 @@ bool ImporterBackend::Open(std::string& err) {
     assets::ImporterConfig config;
     config.dataRoot = assets::ResolveDataRoot(prefPath_);
     config.iniPath = IniPath();
+    if (log_ != nullptr) config.log = [log = log_](const std::string& line) { log(line.c_str()); };
 #ifdef TPW_PORT_FIX
     assets::ConfigureUnofficialLanguages(config);
 #endif

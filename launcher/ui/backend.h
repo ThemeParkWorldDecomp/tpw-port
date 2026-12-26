@@ -59,6 +59,8 @@ class ImporterBackend : public ImportBackend {
 public:
     // `prefPath`: the folder launcher.ini lives in (the SDL pref path); the data folder is what it names, or itself.
     explicit ImporterBackend(std::string prefPath);
+    // Where the importer's lines for the log file go (assets::ImporterConfig::log). Set before Open(); null: nowhere.
+    void SetLog(void (*log)(const char* line)) { log_ = log; }
     // Opens the importer (assets/importer.h Open()); call once before anything else.
     bool Open(std::string& err);
     assets::Importer* importer() { return importer_.get(); }
@@ -96,6 +98,7 @@ public:
 private:
     std::string IniPath() const;
     std::string prefPath_;
+    void (*log_)(const char* line) = nullptr;
     std::unique_ptr<assets::Importer> importer_;
     std::map<std::string, std::string> saved_;   // the settings SaveSetting wrote
 };

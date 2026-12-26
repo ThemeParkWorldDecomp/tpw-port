@@ -719,7 +719,7 @@ TileView LauncherUi::TileFor(int i) const {
               : EditionCardState(s) == CardState::Orange ? Badge::Warning : Badge::Missing;
     if (i == 2 && s.unlocked && !AnyPlayable()) v.badge = Badge::Warning;
     v.accent = v.badge == Badge::Check ? colour::kLime : v.badge == Badge::Warning ? colour::kOrange : colour::kRed;
-    v.fraction = s.files ? static_cast<float>(s.filesPresent) / static_cast<float>(s.files) : 0.0f;
+    v.fraction = NeededShare(s);
     return v;
 }
 
@@ -1375,7 +1375,7 @@ void LauncherUi::DrawPlay(const Rect& w) {
     canvas_.Outlined(card, 14, 2.5f, colour::kCream, colour::kInk);
     ui_.DrawBadge(gold.unlocked ? Badge::Check : gold.present ? Badge::Partial : Badge::Lock, card.x + 30,
                   card.CentreY(), 15,
-                  gold.files ? static_cast<float>(gold.filesPresent) / static_cast<float>(gold.files) : 0.0f);
+                  NeededShare(gold));
     float gx = card.x + 56, gw = card.w - 56 - 80;
     text_.Draw(style::kHeading, gx, card.y + 10, EditionTitle(assets::kEditionGold), colour::kInk);
     std::string goldLine = gold.unlocked ? std::string("Adds the rides of the PC Gold bonus CD to this edition")
@@ -1489,10 +1489,9 @@ std::vector<GameDataRow> GameDataRows(const EditionStatus all[6], const std::vec
         const EditionStatus& shown = SlotStatus(all, slot);
         const TileText t = DescribeSlot(all, slot);
         GameDataRow row{name, tag, shown.unlocked, 0, {}};
-        row.fraction = shown.unlocked ? 1.0f
-                       : shown.files  ? static_cast<float>(shown.filesPresent) / static_cast<float>(shown.files) : 0.0f;
+        row.fraction = NeededShare(shown);
         if (!shown.unlocked) {
-            row.line = shown.present ? t.state + ". " + t.detail : t.detail;
+            row.line = shown.present ? t.state + " confirmed. " + t.detail : t.detail;
         } else if (slot == 2) {
             row.line = "From the PC Gold bonus CD, " + Files(shown.filesPresent) + " confirmed";
         } else {

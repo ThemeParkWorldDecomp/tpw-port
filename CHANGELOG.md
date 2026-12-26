@@ -6,6 +6,9 @@
 
 - Fixed the clouds overhead having the wrong colours in every park, such as yellow in Lost Kingdom and magenta in Land of Invention: the sky now has the original's colours (Thanks @BlueDragon992, tpw-port #141)
 - The build now always reads its own copies of the EGL, OpenGL ES and Wayland headers that SDL brings too, whatever is in /usr/local, and a test checks every library the launcher is built with (tpw-port #142)
+- The pictures in `data/Init/512` are no longer required either, as with those in `data/Init/400` since 0.6.6: the game never reads them (its smallest start pictures are the 640 ones), so a disc where they differ or are missing no longer keeps Play locked
+- The launcher now counts the files Play needs: "772 of 773 needed files" on a card that is not ready, "Ready to play (all needed files matched)" on one that is. Before, one missing file could read as "799 of 817 confirmed", and "all files matched" stood beside "17 files of a different version (not used)"
+- A folder in a drop that the system does not let the launcher open is now named in the log file, with the reason, instead of being passed over without a word
 
 ## 0.6.6 (2026-12-25)
 

@@ -1036,6 +1036,7 @@ int ChooseFromDataFolder(tpw::Config& config, std::filesystem::path& packs,
         SDL_free(pref);
     }
     tpw::ui::ImporterBackend backend(prefPath);
+    backend.SetLog([](const char* line) { tpw::Log("%s", line); });
     std::string err;
     const auto openStart = std::chrono::steady_clock::now();
     if (!backend.Open(err)) {
@@ -1645,6 +1646,7 @@ std::unique_ptr<tpw::ui::ImporterBackend> OpenDataFolder(const std::string& data
         SDL_free(pref);
     }
     auto backend = std::make_unique<tpw::ui::ImporterBackend>(prefPath);
+    backend->SetLog([](const char* line) { tpw::Log("%s", line); });
     std::string err;
     if (!backend->Open(err)) {
         tpw::LogRawF("launcher: the data folder (launcher.ini in \"%s\") cannot be used: %s\n", prefPath.c_str(),

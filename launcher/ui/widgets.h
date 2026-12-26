@@ -42,11 +42,11 @@ enum class Badge { None, Lock, Partial, Check, Warning, Missing };
 struct TileView {
     std::string title;      // "European edition"
     std::string game;       // "Sim Theme Park, Mac CD", "Theme Park World, PC CD"
-    std::string state;      // "Ready to play", "715 of 845 confirmed", ...
+    std::string state;      // "Ready to play", "715 of 791 needed files", ...
     std::string detail;     // "Drag in the US Mac CD to unlock", ...
     Rgba accent;            // the tile's header band
     Badge badge = Badge::None;
-    float fraction = 0;     // files confirmed, for the partial badge and bar
+    float fraction = 0;     // needed files confirmed, for the partial badge and bar
     float footer = 0;       // room kept free at the bottom for the screen's own button (Customized settings)
 };
 

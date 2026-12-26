@@ -69,7 +69,7 @@ trap 'rm -rf "$work"' EXIT
 echo "playtest: $("$launcher" --version 2>/dev/null | tr '\n' ' ')"
 
 # 1. The verifier: --import with the given paths, or with an empty folder (nothing to import), prints the status of each
-# edition in the data folder ("import: us: unlocked, 770 of 770 required files") and exits 0 only when all three are ready.
+# edition in the data folder ("import: us: unlocked, N of N required files") and exits 0 only when all three are ready.
 mkdir "$work/nothing"
 if [ -n "$imports" ]; then
   oldifs=$IFS; IFS='
@@ -84,7 +84,7 @@ fi
 [ -z "$keep" ] || cp "$work/verify.txt" "$keep/verify.txt"
 line=""; short=""
 for e in us eur gold; do
-  # "import: us: unlocked, 770 of 770 required files" -> "us 770 770"
+  # "import: us: unlocked, N of N required files" -> "us N N"
   nums=$(sed -n "s/.*import: $e: [^,]*, \([0-9][0-9]*\) of \([0-9][0-9]*\) required files.*/\1 \2/p" "$work/verify.txt" | tail -n 1)
   have=${nums% *}; need=${nums#* }
   label=$(echo "$e" | sed 's/us/US/; s/eur/EUR/; s/gold/Gold/')
