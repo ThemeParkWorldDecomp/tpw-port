@@ -5,6 +5,7 @@
 ### Bug Fixes
 
 - Fixed the clouds overhead having the wrong colours in every park, such as yellow in Lost Kingdom and magenta in Land of Invention: the sky now has the original's colours (Thanks @BlueDragon992, tpw-port #141)
+- The build now always reads its own copies of the EGL, OpenGL ES and Wayland headers that SDL brings too, whatever is in /usr/local, and a test checks every library the launcher is built with (tpw-port #142)
 
 ## 0.6.6 (2026-12-25)
 

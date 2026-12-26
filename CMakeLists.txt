@@ -16,6 +16,7 @@ endif()
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -ffp-contract=off -fwrapv)
 add_compile_definitions(TPW_PORT_FIX)
 set(TPW_PORT_FIX ON)   # the fixes are always on here: the ctest checks of the fixes (if(TPW_PORT_FIX) below) and the mods
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # compile_commands.json, for ctest "bundled_header_folders"
 # The mods the launcher is built with (platform/mods.cmake): the tpw-mods submodule. Without it the build has no mods.
 set(TPW_MODS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/mods CACHE PATH "The tpw-mods folder whose mods the launcher is built with")
 # The WIN32 parts of this file: Windows port contributed by samueleagle91 (tpw-port PR #1).
@@ -248,6 +249,20 @@ if(TPW_BUILD_LAUNCHER AND (OpenGL_FOUND OR TPW_LINUX OR ANDROID) AND Python3_FOU
     set(TPW_ANDROID_SDL_SOURCE_DIR "${tpw_android_sdl_SOURCE_DIR}" CACHE INTERNAL "SDL Java sources for packaging")
   else()
     add_subdirectory(third_party/SDL3 SDL3 EXCLUDE_FROM_ALL)
+    # SDL names two folders of its own as -idirafter (the EGL and GLES headers it brings) and -isystem ones (the Wayland
+    # protocols' headers it generates), which CPATH's come before: another copy in /usr/local/include would be read in
+    # their place (tpw-port #142). They are made -I ones here, so SDL's own files stay as published. The second goes
+    # through the options, since CMake keeps a folder once named SYSTEM so. ctest "bundled_header_folders" checks it.
+    get_target_property(sdl_options ${TPW_SDL_LIBRARY} COMPILE_OPTIONS)
+    list(FILTER sdl_options EXCLUDE REGEX "-idirafter.*/src/video/khronos")
+    get_target_property(sdl_folders ${TPW_SDL_LIBRARY} INCLUDE_DIRECTORIES)
+    set(sdl_wayland ${CMAKE_CURRENT_BINARY_DIR}/SDL3/wayland-generated-protocols)
+    if(sdl_wayland IN_LIST sdl_folders)
+      list(REMOVE_ITEM sdl_folders ${sdl_wayland})
+      list(APPEND sdl_options "SHELL:-I \"${sdl_wayland}\"")
+    endif()
+    set_target_properties(${TPW_SDL_LIBRARY} PROPERTIES COMPILE_OPTIONS "${sdl_options}" INCLUDE_DIRECTORIES "${sdl_folders}")
+    target_include_directories(${TPW_SDL_LIBRARY} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL3/src/video/khronos)
   endif()
   target_compile_options(${TPW_SDL_LIBRARY} PRIVATE -w)   # SDL's C is not ours to warn about
   file(GLOB TPW_PLATFORM_SOURCES CONFIGURE_DEPENDS platform/*.cpp ${TPW_DECOMP_DIR}/platform/*.cpp)
@@ -1810,6 +1825,17 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   add_test(NAME own_dlsym COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_own_dlsym.py)
   # A path's string() may throw on Windows under the UTF-8 process code page: tpw::PathText in its place (platform/path_text.h).
   add_test(NAME path_text COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_path_text.py)
+  # No compile command of the build names a folder of this tree's headers with -isystem or -idirafter, which another copy
+  # in CPATH or /usr/local/include would come before (tpw-port #142): devtools/check_bundled_headers.py reads the build's
+  # compile_commands.json. Xcode and Visual Studio's own generators write none, so the check is not made there.
+  if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+    add_test(NAME bundled_header_folders
+             COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_bundled_headers.py
+                     --compile-commands ${CMAKE_BINARY_DIR}/compile_commands.json
+                     --root ${CMAKE_CURRENT_SOURCE_DIR} --root ${CMAKE_BINARY_DIR})
+  else()
+    message(STATUS "tpw: ctest bundled_header_folders not made (${CMAKE_GENERATOR} writes no compile_commands.json)")
+  endif()
 else()
   message(STATUS "tpw: launcher not built (needs OpenGL and Python 3)")
 endif()

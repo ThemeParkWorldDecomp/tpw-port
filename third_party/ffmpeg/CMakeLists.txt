@@ -55,7 +55,7 @@ add_library(tpw_ffmpeg ${tpw_ffmpeg_kind}
 # The library's users include <libavcodec/avcodec.h> and the like from this folder; config/public holds the one generated
 # public header (libavutil/avconfig.h). Not SYSTEM: Apple's /usr/bin/cc puts /usr/local/include in CPATH, which is searched
 # before -isystem folders and after -I ones, so another FFmpeg's headers there (Homebrew's on an Intel Mac) would be read
-# instead of these (tpw-port #142). ctest "bundled_headers" keeps every bundled library's folder an -I one.
+# instead of these (tpw-port #142). ctest "bundled_header_folders" keeps every bundled library's folder an -I one.
 target_include_directories(tpw_ffmpeg PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/config/public)
 # config.h and config_components.h are FFmpeg's own business: only its sources see them.
 target_include_directories(tpw_ffmpeg PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/config)
