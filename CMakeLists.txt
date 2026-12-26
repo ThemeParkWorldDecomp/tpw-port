@@ -1121,6 +1121,14 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
       add_test(NAME unlisted_theme COMMAND tpw_host_unlisted_theme)
     endif()
   endif()
+  # The start-up and loading pictures at every size the game can run at (the port's fix smallres, tests/host_splash_sizes.cpp):
+  # the real src/engine/tb_splash.cpp, whole, the file loader, OpenGL, the clock and the log being the test's stand-ins. Made
+  # only with the port's fixes: the original has only its three sizes. It needs no slicer, so every build has it.
+  if(TPW_PORT_FIX)
+    add_executable(tpw_host_splash_sizes ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_splash_sizes.cpp ${TPW_DECOMP_DIR}/src/engine/tb_splash.cpp)
+    target_include_directories(tpw_host_splash_sizes PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+    add_test(NAME splash_sizes COMMAND tpw_host_splash_sizes)
+  endif()
   # The options panel's Screen resolution slider in the launcher (the port's fix resslider): the real DoScroll,
   # CPlayerSettings::SetResolution and PortApplyGameSize, the windows and the clock being the test's stand-ins. Made only with
   # the port's fixes: the original has no such choice of sizes.

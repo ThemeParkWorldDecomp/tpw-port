@@ -143,6 +143,8 @@ int32_t CSplash::Init(char* language, char* path, int32_t frames) {
     int32_t width = gei_Display.mWidth;
     // TPW_PORT_FIX smallres CSplash::Init | Mac: the pictures' folder (640, 800 or 1024) is named by the screen's width | Port: on a screen wider than 4:3, by the width of the 4:3 box its height gives, which the pictures are drawn in | Why: on a wide screen the 640 x 480 preset is 853 wide (960 for 800 x 600 at 16:10), and no folder has that name, so welcome.tga did not load (an assertion in Overlay); contributed by samueleagle91 (tpw-port PR #29)
     if (gUIUnitWidth > 0x800) width = UI_PillarboxWidth(gei_Display.mHeight);
+    // TPW_PORT_FIX smallres CSplash::Init | Mac: a width from 640 to 1024 names its own folder, as only 640, 800 and 1024 come up | Port: a width between those takes the next larger folder (UI_SplashFolderWidth) | Why: 1280 x 720's 4:3 box is 960 wide, and no folder has that name, so welcome.tga did not load and the game stopped at its first picture (an assertion in Overlay)
+    width = UI_SplashFolderWidth(width);
     if (width < 640 || width > 1024) width = 640;
     int32_t legalY, welcomeY;   // where the overlay's bottom row goes
     char dir[260], splash[260], legal[260], welcomeLanguage[260], welcome[260];
@@ -185,7 +187,20 @@ int32_t CSplash::Init(char* language, char* path, int32_t frames) {
     mBackBuffer = back;
     back->mBytesPerPixel = 4;
     back->mps_Data = TGALoadAndConvert(welcome, &back->mWidth, &back->mHeight, 0, nullptr, back->mBytesPerPixel);
-    if (!fixed) {
+    // TPW_PORT_FIX smallres CSplash::Init | Mac: a welcome.tga that does not load stops the game (an assertion in Overlay) | Port: the 640 folder's pictures instead, and with none there either the game goes on without a picture; the log says so | Why: a picture missing from the game's folder is no reason not to start
+    if (!fixed && back->mps_Data == nullptr) {
+        if (width != 640) {
+            SamsUtilities::UDebug("splash: %s did not load: the 640 x 480 pictures are shown instead", welcome);
+            legalY = 408;
+            welcomeY = 224;
+            std::snprintf(legal, sizeof legal, "%s640:legal.tga", path);
+            std::snprintf(welcomeLanguage, sizeof welcomeLanguage, "%s640:welcome_%s.tga", path, language);
+            std::snprintf(welcome, sizeof welcome, "%s640:welcome.tga", path);
+            back->mps_Data = TGALoadAndConvert(welcome, &back->mWidth, &back->mHeight, 0, nullptr, back->mBytesPerPixel);
+        }
+        if (back->mps_Data == nullptr) SamsUtilities::UDebug("splash: %s did not load: no picture is shown", welcome);
+    }
+    if (!fixed && back->mps_Data != nullptr) {
         if (gSplashFirst != 0) back->Overlay(legal, 0, legalY);
         else back->Overlay(welcomeLanguage, 0, welcomeY);
     }

@@ -418,6 +418,13 @@ inline int32_t UI_PillarboxWidth(int32_t height) { return height * 4 / 3; }
 inline int32_t UI_PillarboxLeft(int32_t width, int32_t height) {
     return width * 3 > height * 4 ? (width - UI_PillarboxWidth(height)) / 2 : 0;
 }
+// The width that names the folder of the start-up and loading pictures (data/Init/640, 800 or 1024) for pictures drawn
+// `width` pixels wide. The original's sizes are exactly those and any other gets 640; a width between two of them, which has
+// no folder of its own (960, the 4:3 box of 1280 x 720), gets the next larger one, which is drawn scaled down to it.
+inline int32_t UI_SplashFolderWidth(int32_t width) {
+    if (width <= 640 || width > 1024) return 640;
+    return width <= 800 ? 800 : 1024;
+}
 // The unit space's width on a screen of width x height pixels: 2048 units span the 4:3 box, so the units stay square.
 inline int16_t UI_UnitWidthFor(int32_t width, int32_t height) {
     if (height <= 0 || width * 3 <= height * 4) return 0x800;
