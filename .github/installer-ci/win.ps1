@@ -392,11 +392,12 @@ function Add-SeedData {
     Write-Text (Join-Path $script:Data 'logs\launcher.log') "a log line`n"
 }
 
-# How many lines of DIR\stub-launch.txt hold TEXT (none before the stand-in first writes it).
+# How many lines of DIR\stub-launch.txt hold TEXT (none before the stand-in first writes it). The stand-in writes UTF-8
+# with no mark, which Windows PowerShell reads as the system's code page unless told: a folder with an e-acute is one.
 function Get-LaunchCount([string]$dir, [string]$text) {
     $log = Join-Path $dir 'stub-launch.txt'
     if (-not (Test-Path -LiteralPath $log)) { return 0 }
-    return @(Get-Content -LiteralPath $log | Where-Object { "$_".Contains($text) }).Count
+    return @(Get-Content -LiteralPath $log -Encoding UTF8 | Where-Object { "$_".Contains($text) }).Count
 }
 
 # The stand-in is started detached and can take seconds to write its line: wait for it, 30 seconds at most.
@@ -407,7 +408,7 @@ function Wait-LaunchCount([string]$dir, [string]$text, [int]$moreThan) {
     }
     $log = Join-Path $dir 'stub-launch.txt'
     Write-Host "  no line '$text' in 30 seconds; $log holds:"
-    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | ForEach-Object { Write-Host "    $_" } }
+    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding UTF8 | ForEach-Object { Write-Host "    $_" } }
     return $false
 }
 
@@ -846,6 +847,23 @@ function Invoke-Case_updater {
     $out = Invoke-File @('-Update', '-Stage', '-Dir', $script:Dir) $installer
     Assert-Ok $out '0.0.3'
     Expect-Text $out 'was built earlier and is waiting'
+    # a switch that fails once the launcher has closed (the build does not say the version it should) switches nothing and
+    # opens the launcher in use again
+    $line = "STP/TPW Launcher v0.0.1 args= cwd=$script:Dir"
+    $was = Get-LaunchCount $script:Dir $line
+    $infoFile = Join-Path $script:Dir 'build-next\install-info.txt'
+    $info = [System.IO.File]::ReadAllText($infoFile)
+    Write-Text $infoFile ($info -replace '(?m)^version=[^\r\n]*', 'version=0.9.9')
+    $sleeper = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 1' -NoNewWindow -PassThru
+    $out = Invoke-File @('-SwapAndLaunch', '-WaitPid', "$($sleeper.Id)", '-Dir', $script:Dir) $installer
+    Assert-Fail $out 'does not answer with version 0\.9\.9'
+    Assert-Build $script:Dir '0.0.1' 'stable'
+    if (-not (Wait-LaunchCount $script:Dir $line $was)) { Bad 'the failed switch left the player with no launcher' }
+    $why = Join-Path $script:Dir 'switch-failed.txt'
+    if (-not (Test-Path -LiteralPath $why) -or [System.IO.File]::ReadAllText($why) -notmatch 'does not answer with version 0\.9\.9') {
+        Bad 'the launcher is not told why the switch failed'
+    }
+    Write-Text $infoFile $info
     # the swap waits for the launcher (here a process of 3 seconds) to exit
     $sleeper = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 3' -NoNewWindow -PassThru
     $null = $sleeper.Handle
@@ -860,6 +878,7 @@ function Invoke-Case_updater {
     $prev = @(Get-Content -LiteralPath (Join-Path $script:Dir 'build-prev\install-info.txt'))
     if (-not ($prev -ceq 'version=0.0.1')) { Bad 'build-prev is not version 0.0.1' }
     if (Test-Path -LiteralPath (Join-Path $script:Dir 'build-next')) { Bad 'the swap left a build-next' }
+    if (Test-Path -LiteralPath (Join-Path $script:Dir 'switch-failed.txt')) { Bad 'the swap left the reason of the failed one' }
     if (-not (Wait-LaunchCount $script:Dir "STP/TPW Launcher v0.0.3 args= cwd=$script:Dir" 0)) { Bad 'the swap did not start the new launcher' }
     Assert-NewWindow $script:Dir '0.0.3'
     # nothing waiting: the swap only starts the launcher in use
@@ -1402,6 +1421,54 @@ function Invoke-Case_real {
     Expect-Text $out 'Already up to date'
     Assert-Same 'the old clone' $cloneBefore (Get-Snapshot $clone)
     Assert-Same 'the data folder' $dataBefore (Get-Snapshot $script:Data)
+    Invoke-UpdatePress '0.0.101'
+}
+
+# The real launcher of DIR\build (a real build) hears of the release VERSION (a stand-in for curl answers as GitHub does)
+# and its "Update and Relaunch" is pressed in its window (SDL's dummy video: no screen needed), as press_update in
+# common.sh does and for its reasons (several clicks, one press). From there on it goes by itself: the build beside the
+# one in use, the launcher's exit, the switch, the new version's start. VERSION is a release of release-repo whose build
+# is the stand-in, which notes that start.
+$PressAt = '880,100'
+function Invoke-UpdatePress([string]$version) {
+    Note "one press of Update and Relaunch: to $version"
+    $old = @(Get-Content -LiteralPath (Join-Path $script:Dir 'build\install-info.txt') | Where-Object { $_ -like 'version=*' })[0]
+    $repo = Join-Path $script:C 'release-repo'
+    Write-Text (Join-Path $repo 'devtools\win\build.ps1') $FakeBuildPs1
+    Write-Text (Join-Path $repo 'launcher\VERSION.txt') "$version`n"
+    [void](Invoke-Git $repo @('add', '-A'))
+    [void](Invoke-Git $repo @('commit', '-q', '-m', "Release $version"))
+    [void](Invoke-Git $repo @('tag', "v$version"))
+    $curl = Join-Path $script:C 'curl.cmd'
+    Write-Text $curl "@echo 302 https://github.com/ThemeParkWorldDecomp/tpw-port/releases/tag/v$version`r`n"
+    $said = Join-Path $script:C 'press.txt'
+    $data = Join-Path $script:C 'press-data'
+    [void](New-Item -ItemType Directory -Path $data)
+    Write-Text (Join-Path $data 'launcher.ini') "[launcher]`nupdate_found=$version`n"
+    $clicks = 60, 150, 240, 330, 420, 510, 600 | ForEach-Object { '--window-click', "$PressAt@$_" }
+    $env:TPW_NET_CURL = $curl
+    $env:SDL_VIDEO_DRIVER = 'dummy'
+    try {
+        $p = Start-Process -FilePath (Join-Path $script:Dir 'build\tpw_launcher.exe') -WorkingDirectory $script:Dir -NoNewWindow -PassThru `
+            -ArgumentList (@('--data', "`"$data`"", '--window-size', '1000x720') + $clicks) `
+            -RedirectStandardError $said -RedirectStandardOutput "$said.out"
+        $null = $p.Handle
+        $closed = $p.WaitForExit(300000)
+    } finally { Remove-Item -Path Env:TPW_NET_CURL, Env:SDL_VIDEO_DRIVER -ErrorAction SilentlyContinue }
+    if (-not $closed) { $p.Kill() }
+    Get-Content -LiteralPath $said, "$said.out" | Where-Object { $_ -match '^(launcher: scripted|update)' } | ForEach-Object { Write-Host $_ }
+    if (-not $closed) { Bad 'the launcher was still open five minutes after the press' }
+    if ($p.ExitCode -ne 0) { Bad "the launcher exited with $($p.ExitCode)" }
+    $log = @(Get-Content -LiteralPath $said, "$said.out")
+    Expect-Eq 'the presses' @($log -like 'update: Update and Relaunch pressed*').Count 1
+    Expect-Eq 'the switches' @($log -like 'update: the switch to version * starts when*').Count 1
+    $line = "STP/TPW Launcher v$version args= cwd=$script:Dir"
+    if (-not (Wait-LaunchCount $script:Dir $line 0)) { Bad 'the new launcher did not open by itself' }
+    Assert-Build $script:Dir $version 'stable'
+    $prev = @(Get-Content -LiteralPath (Join-Path $script:Dir 'build-prev\install-info.txt'))
+    if (-not ($prev -ceq $old)) { Bad "build-prev is not $old" }
+    if (Test-Path -LiteralPath (Join-Path $script:Dir 'build-next')) { Bad 'the press left a build-next' }
+    Expect-Eq 'the starts of the new launcher' (Get-LaunchCount $script:Dir $line) 1
 }
 
 # ---- the screenshots (screenshots.yml)

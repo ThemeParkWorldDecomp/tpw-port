@@ -32,6 +32,7 @@
 #   channel.txt      "stable" or "dev": the launcher reads it to know that this script installed it; it records what
 #                    is installed and never chooses what an update gets
 #   last-build.log   the output of the last build, with no user name, profile folder or PC name in it
+#   switch-failed.txt  why a switch the launcher asked for failed; the launcher says it once and deletes the file
 #   .tpw-installer   marks the folder as this script's, so that it never writes into a folder that is somebody else's
 # Game files and saves are not in DIR (they are in the launcher's data folder, %APPDATA%\STP-TPW Launcher), and this
 # script never touches them.
@@ -198,7 +199,7 @@ $TpwInstallCode = @(& {
     # The state the functions share (a hashtable, so that a function's change is seen by all): the step counter, whether
     # the RESULT line is out, what is being installed, and which git runs the git commands (Git: git.exe from the PATH,
     # or the fetched DIR\tools\MinGit\cmd\git.exe; GitFetched: this run fetched it).
-    $St = @{ StepNo = 0; StepTotal = 0; Done = $false; Channel = ''; Tag = ''; Commit = ''; Version = ''; Git = 'git.exe'; GitFetched = $false; LogStarted = $false }
+    $St = @{ StepNo = 0; StepTotal = 0; Done = $false; Channel = ''; Tag = ''; Commit = ''; Version = ''; Git = 'git.exe'; GitFetched = $false; LogStarted = $false; Reopen = $false }
     # Every git command gets these: files kept with their line endings as stored (as the build expects), paths longer
     # than 260 characters allowed, and no credential window.
     $GitCfg = @('-c', 'core.autocrlf=false', '-c', 'core.longpaths=true', '-c', 'credential.helper=')
@@ -237,7 +238,7 @@ $TpwInstallCode = @(& {
         Write-Host ''
         Write-Host 'After installing, type themepark in any PowerShell window to play, from any folder.'
         Write-Host 'Run the same line again, or type themepark update, to update. Both follow the newest release unless -Dev is'
-        Write-Host "added each time; so does the launcher's Update button, which never adds -Dev."
+        Write-Host "added each time; so does the launcher's Update and Relaunch button, which never adds -Dev."
         Write-Host 'Type themepark uninstall to remove it.'
     }
 
@@ -265,9 +266,21 @@ $TpwInstallCode = @(& {
         if ($Ui.Mode -eq 'plain') { Write-Host $text }
     }
 
+    # A switch that fails once the launcher that asked for it has closed (St.Reopen, Invoke-Swap) opens the one that is
+    # still in build\ again, which says why from switch-failed.txt. It switches nothing without another press of its
+    # button, so this cannot go round.
+    function Open-Again([string]$reason) {
+        if (-not $St.Reopen) { return }
+        $St.Reopen = $false
+        if (-not (Test-Path -LiteralPath (Join-Path $Dir 'build\tpw_launcher.exe'))) { return }
+        try { Write-Text (Join-Path $Dir 'switch-failed.txt') "$reason`n" } catch {}
+        Start-Launcher
+    }
+
     # Prints the one RESULT fail line (the progress view: what went wrong, under the block) and unwinds to the end of
     # the block.
     function Fail([string]$reason) {
+        Open-Again $reason
         if ($Ui.Mode -eq 'plain') { Write-Host "RESULT fail $reason" } else { Show-UiFail $reason }
         $St.Done = $true
         throw 'tpw-install-failed'
@@ -1526,6 +1539,7 @@ $TpwInstallCode = @(& {
             Fail "Couldn't move the new launcher into place. The old one was put back."
         }
         Write-Channel $newChannel
+        Remove-Item -LiteralPath (Join-Path $Dir 'switch-failed.txt') -Force -ErrorAction SilentlyContinue
         $St.Version = $newVersion
         if ($hadBuild) {
             Info "Switched to version $newVersion. The one before is kept in $prev."
@@ -1656,7 +1670,7 @@ static class Stub {
             'echo themepark: there is no installer in "%TPW_DIR%\source". Run the install line from the README again.',
             'exit /b 1',
             ':running',
-            'echo themepark: the launcher is running. Quit it, or press its Update button, then run themepark update again.',
+            'echo themepark: the launcher is running. Quit it, or press its Update and Relaunch button, then run themepark update again.',
             'exit /b 1',
             ':uninstall',
             'if not exist "%TPW_DIR%\source\install.ps1" goto noremover',
@@ -1914,7 +1928,11 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
         Step 'Switching to the new version'
         Set-UiActive 'swap' 'switching to the new version'
         if (Test-Path -LiteralPath (Join-Path $Next 'install-info.txt')) {
+            # The launcher that asked for this has closed by itself: when the switch fails (a second launcher or a game
+            # still runs from build\, which Windows then cannot rename), the one in build\ is opened again.
+            $St.Reopen = [bool]($WaitPid -and -not $NoLaunch)
             Switch-Build
+            $St.Reopen = $false
             [void](Write-Command)
         } else {
             Say "No new version is waiting in $Next, so there is nothing to switch."
@@ -2192,7 +2210,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
     # What this script puts in DIR (the install's, a run's scratch files and the stand-in launcher's record in a test),
     # and nothing else: anything not on the list is kept, and DIR with it. The marks come last, so that a run stopped
     # half way leaves a folder that is still known as an install.
-    $OwnEntries = @('source', 'build', 'build-next', 'build-prev', 'bin', 'tools', 'last-build.log', 'icon.ico',
+    $OwnEntries = @('source', 'build', 'build-next', 'build-prev', 'bin', 'tools', 'last-build.log', 'switch-failed.txt', 'icon.ico',
                     'themepark-check.txt', 'stub-launch.txt', 'channel.txt.tmp', 'channel.txt', '.tpw-installer')
 
     # True when a [y/N] question can be answered: the test hook's answers, or a person at a console.
@@ -2516,6 +2534,7 @@ exit 1
     } catch {
         if ("$_" -ne 'tpw-install-failed') {
             $unexpected = "Unexpected error: $("$_" -replace '\s+', ' ')"
+            Open-Again $unexpected
             if ($Ui.Mode -eq 'plain') { Write-Host "RESULT fail $unexpected" } else { Show-UiFail $unexpected }
             $St.Done = $true
         }

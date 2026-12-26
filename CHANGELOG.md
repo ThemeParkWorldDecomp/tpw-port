@@ -10,6 +10,10 @@
 - The launcher now counts the files Play needs: "772 of 773 needed files" on a card that is not ready, "Ready to play (all needed files matched)" on one that is. Before, one missing file could read as "799 of 817 confirmed", and "all files matched" stood beside "17 files of a different version (not used)"
 - A folder in a drop that the system does not let the launcher open is now named in the log file, with the reason, instead of being passed over without a word
 
+### Changes
+
+- The launcher's update button is now "Update and Relaunch": one press updates the launcher and then opens the new version by itself, with no second button to press. It waits while you are in the middle of something (discs being checked, an open box, a game still playing) and says so. For launchers installed by the install command on Windows, macOS and Linux; the others keep "Update"
+
 ## 0.6.6 (2026-12-25)
 
 ### Bug Fixes

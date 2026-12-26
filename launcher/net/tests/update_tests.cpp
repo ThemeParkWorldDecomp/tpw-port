@@ -376,7 +376,7 @@ ui::Updater::Hooks Answering(const std::string& version, bool answered = true) {
     return hooks;
 }
 
-void TestUpdater() {
+void TestUpdater(const fs::path& root) {
     using Phase = ui::Updater::Phase;
     const long long now = 1700000000;
     {   // the check finds a newer version and keeps it; the banner shows; the release page is What's new
@@ -389,6 +389,7 @@ void TestUpdater() {
               "kept in launcher.ini");
         Check(updater.WhatsNewUrl() == net::ReleasePageUrl("0.0.4"), "What's new is the release page");
         Check(!updater.ScriptInstall(), "a prebuilt launcher: Update opens the release page");
+        Check(std::string(updater.ButtonText()) == "Update", "a prebuilt launcher: the button promises no relaunch");
     }
     {   // the next launch, an hour later: the banner from launcher.ini at once, and the question asked again
         Settings settings;
@@ -423,6 +424,7 @@ void TestUpdater() {
         Settings settings;
         ui::Updater::Hooks hooks = Answering("0.0.4");
         std::vector<std::string> ran, spawned;
+        int spawns = 0;
         std::string ranIn, spawnedIn;
         std::atomic<bool> release{false};
         hooks.run = [&](const proc::Options& options) {
@@ -440,6 +442,7 @@ void TestUpdater() {
         };
         hooks.exists = [](const std::string& path) { return path.find("build-next") != std::string::npos; };
         hooks.spawn = [&](const std::vector<std::string>& argv, const std::string& dir, std::string&) {
+            ++spawns;
             spawned = argv;
             spawnedIn = dir;
             return true;
@@ -447,6 +450,7 @@ void TestUpdater() {
         ui::Updater updater(settings, Stable(true), nullptr, hooks);
         updater.StartupCheck(now);
         Settle(updater);
+        Check(std::string(updater.ButtonText()) == "Update and Relaunch", "a script install: the button's words");
         updater.Update();
         const Uint64 start = SDL_GetTicks();
         while (updater.CurrentPhase() != Phase::Staging && Since(start) < 3000) {
@@ -469,6 +473,80 @@ void TestUpdater() {
         Check(updater.TakeQuit() && Has(spawned, swap) &&
                   After(spawned, waitPid) == std::to_string(proc::CurrentId()) && spawnedIn == Stable(true).install.dir,
               "Restart starts the switch with this process's id, in DIR, and quits");
+        updater.Restart();
+        Check(updater.Switching() && spawns == 1 && !updater.TakeQuit(), "one switch and one quit, whoever asks again");
+    }
+    {   // the switch does not start: the launcher stays open and says why
+        Settings settings;
+        ui::Updater::Hooks hooks = Answering("0.0.4");
+        hooks.run = [](const proc::Options& options) {
+            options.onLine("RESULT ok 0.0.4");
+            proc::Result r;
+            r.started = true;
+            r.exitCode = 0;
+            return r;
+        };
+        hooks.exists = [](const std::string&) { return true; };
+        hooks.spawn = [](const std::vector<std::string>&, const std::string&, std::string& err) {
+            err = "no such file";
+            return false;
+        };
+        ui::Updater updater(settings, Stable(true), nullptr, hooks);
+        updater.StartupCheck(now);
+        Settle(updater);
+        updater.Update();
+        Settle(updater);
+        updater.Restart();
+        Check(!updater.TakeQuit() && !updater.Switching() && updater.CurrentPhase() == Phase::Failed &&
+                  updater.FailReason() == "Could not start the switch to the new version: no such file",
+              "the switch did not start: " + updater.FailReason());
+    }
+    {   // the switch failed and the script opened this launcher again (switch-failed.txt): the reason once, with the
+        // staged build still there, and nothing is staged or switched again before another press
+        const fs::path dir = root / "reopened";
+        fs::create_directories(dir / "build-next");
+        const std::string why = "Couldn't move the new launcher into place.";
+        for (const bool check : {true, false}) {
+            const std::string how = check ? " (check on)" : " (check off)";
+            std::ofstream(dir / "switch-failed.txt") << why << "\n";
+            Settings settings;
+            if (!check) settings.keys["check_updates"] = "0";
+            int runs = 0, spawns = 0;
+            ui::Updater::Hooks hooks = Answering("0.0.4");
+            hooks.run = [&](const proc::Options& options) {
+                ++runs;
+                options.onLine("RESULT ok 0.0.4");
+                proc::Result r;
+                r.started = true;
+                r.exitCode = 0;
+                return r;
+            };
+            hooks.spawn = [&](const std::vector<std::string>&, const std::string&, std::string&) {
+                ++spawns;
+                return true;
+            };
+            ui::update::Current current = Stable(true);
+            current.install.dir = dir.u8string();
+            ui::Updater updater(settings, current, nullptr, hooks);
+            Check(!fs::exists(dir / "switch-failed.txt"), "read once" + how);
+            updater.StartupCheck(now);
+            Settle(updater);
+            Check(updater.CurrentPhase() == Phase::Failed && updater.Visible() && updater.FailReason() == why,
+                  "the reopened launcher says why" + how + ": " + updater.FailReason());
+            for (int i = 0; i < 100; ++i) updater.Poll();
+            Check(runs == 0 && spawns == 0 && !updater.Switching() && !updater.TakeQuit() &&
+                      updater.CurrentPhase() == Phase::Failed,
+                  "the reopened launcher does nothing by itself" + how);
+            updater.Dismiss();
+            for (int i = 0; i < 100; ++i) updater.Poll();
+            Check(runs == 0 && spawns == 0 && updater.CurrentPhase() == Phase::Idle, "OK: only the banner again" + how);
+            ui::Updater again(settings, current, nullptr, hooks);
+            again.StartupCheck(now);
+            Settle(again);
+            Check(again.CurrentPhase() == Phase::Idle, "the next start does not say it again" + how);
+        }
+        ui::update::Install own;   // not a script install: never touched
+        Check(ui::update::TakeSwitchFailure(own).empty(), "no script install, no reason");
     }
     {   // the script fails: its reason, nothing changed
         Settings settings;
@@ -741,7 +819,6 @@ int main(int argc, char** argv) {
     TestFakeCurl(self);
     SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "TPW_NET_FAKE", "", true);
     TestUnreachable();
-    TestUpdater();
     TestOnlinePointerParse();
     TestOnlinePointerFetch(self);
     TestOnlineServer();
@@ -751,6 +828,7 @@ int main(int argc, char** argv) {
                           ("tpw-update-tests-" + std::to_string(static_cast<long long>(std::time(nullptr))) + "-" +
                            std::to_string(proc::CurrentId()));
     fs::create_directories(root, ec);
+    TestUpdater(root);
     TestFindInstall(root);
     TestProcessFolder(root, self);
     fs::remove_all(root, ec);

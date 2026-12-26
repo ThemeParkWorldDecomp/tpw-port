@@ -364,6 +364,7 @@ case_updater() {
     run_file "$C/u3" "$DIR/source/install.sh" --update --stage --dir "$DIR"
     ok_run "$C/u3" 0.0.3
     expect_text "$C/u3" 'was built earlier and is waiting'
+    failed_switch "$C/u3b" 0.0.1
     # the swap waits for the launcher (a process of 3 seconds) to exit, and then for a game its Play started (a process
     # of 6 seconds whose command line is the game's own application in build/, launcher/game_app.h)
     sleep 3 &
@@ -380,6 +381,7 @@ case_updater() {
     check_build "$DIR" 0.0.3 stable
     expect_in "$DIR/build-prev/install-info.txt" "version=0.0.1"
     [ ! -e "$DIR/build-next" ] || bad "the swap left a build-next"
+    [ ! -e "$DIR/switch-failed.txt" ] || bad "the swap left the reason of the failed one"
     wait_for_count "$DIR" "STP/TPW Launcher v0.0.3 args= cwd=$DIR" 0 || bad "the swap did not start the new launcher"
     check_new_shell "$DIR" 0.0.3
     # nothing waiting: the swap only starts the launcher in use
@@ -613,6 +615,7 @@ case_real() {
     cmp -s "$C/clone-before.txt" "$C/clone-after.txt" || bad "the old clone was changed"
     cmp -s "$C/data-before.txt" "$C/data-after.txt" || bad "the data folder was changed"
     expect_eq ".zprofile lines" "$(marked_lines "$H/.zprofile")" 1
+    press_update 0.0.101
 }
 
 # The real launcher answers --version through themepark in a new window: themepark runs it in the foreground for that,

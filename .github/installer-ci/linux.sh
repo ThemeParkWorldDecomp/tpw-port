@@ -493,6 +493,7 @@ case_updater() {
     run_file "$C/u3" "$DIR/source/install.sh" --update --stage --dir "$DIR"
     ok_run "$C/u3" 0.0.3
     expect_text "$C/u3" 'was built earlier and is waiting'
+    failed_switch "$C/u3b" 0.0.1
     # the swap waits for the launcher (a process of 4 seconds; on Linux the game plays in the launcher's own process)
     sleep 4 &
     waitpid=$!
@@ -505,6 +506,7 @@ case_updater() {
     check_build "$DIR" 0.0.3 stable
     expect_in "$DIR/build-prev/install-info.txt" "version=0.0.1"
     [ ! -e "$DIR/build-next" ] || bad "the swap left a build-next"
+    [ ! -e "$DIR/switch-failed.txt" ] || bad "the swap left the reason of the failed one"
     wait_for_count "$DIR" "STP/TPW Launcher v0.0.3 args= cwd=$DIR" 0 || bad "the swap did not start the new launcher"
     check_entry "$DIR" 0.0.3
     check_new_shell "$DIR" 0.0.3
@@ -1044,7 +1046,7 @@ case_real() {
     cmp -s "$C/clone-before.txt" "$C/clone-after.txt" || bad "the old clone was changed"
     cmp -s "$C/data-before.txt" "$C/data-after.txt" || bad "the data folder was changed"
     expect_eq ".profile lines" "$(marked_lines "$H/.profile")" 1
-    [ "${TPW_CI_UPDATE:-0}" = 1 ] || return 0
+    [ "${TPW_CI_UPDATE:-0}" = 1 ] || { press_update 0.0.101; return 0; }
 
     newer=$(printf '%s' "$version" | awk -F. '{ printf "%d.%d.%d", $1, $2, $3 + 1 }')
     note "the launcher's Update button: $version to $newer"
@@ -1063,6 +1065,7 @@ case_real() {
     check_new_shell_real "$DIR"
     snap "$DATA" >"$C/data-after.txt"
     cmp -s "$C/data-before.txt" "$C/data-after.txt" || bad "the data folder was changed by the update"
+    press_update 0.0.101
 }
 
 # A release of the copy of the checkout: launcher/VERSION.txt says VERSION, and the tag vVERSION is on that commit.

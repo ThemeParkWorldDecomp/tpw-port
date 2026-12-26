@@ -106,6 +106,16 @@ std::vector<std::string> SwapCommand(const Install& install, unsigned long pid) 
 #endif
 }
 
+std::string TakeSwitchFailure(const Install& install) {
+    if (!install.Found()) return std::string();
+    const std::filesystem::path file = std::filesystem::u8path(install.dir) / "switch-failed.txt";
+    std::string reason = FirstLine(file);
+    if (reason.size() > 300) reason.resize(300);
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
+    return reason;
+}
+
 bool ParseStep(const std::string& line, int& step, int& steps, std::string& words) {
     if (line.rfind("STEP ", 0) != 0) return false;
     const size_t slash = line.find('/', 5), space = line.find(' ', 5);
@@ -208,6 +218,7 @@ Updater::Updater(ImportBackend& settings, update::Current current, void (*log)(c
     enabled_ = settings_.Setting(kCheckUpdatesKey) != "0";
     const std::string found = settings_.Setting(kUpdateFoundKey);
     if (Usable(found)) found_ = found;
+    switchFailure_ = update::TakeSwitchFailure(current_.install);
 }
 
 Updater::~Updater() {
@@ -268,9 +279,19 @@ void Updater::Begin(Phase phase, std::function<void()> job) {
     worker_ = std::thread(std::move(job));
 }
 
+// The switch that closed this launcher failed and opened it again: the banner says why, until OK or another press.
+void Updater::SaySwitchFailure() {
+    if (switchFailure_.empty()) return;
+    phase_ = Phase::Failed;
+    failReason_.swap(switchFailure_);
+    switchFailure_.clear();
+    Log("update: the switch to the new version failed: " + failReason_);
+}
+
 void Updater::StartupCheck(long long now) {
     if (!enabled_) {
         Log("update check: off (Settings)");
+        SaySwitchFailure();
         return;
     }
     Log("update check: asking GitHub for the newest release, then the online server's address (this launcher " +
@@ -295,7 +316,7 @@ void Updater::StartupCheck(long long now) {
 
 void Updater::Update() {
     if (!ScriptInstall() || Moving() || phase_ == Phase::Checking) return;
-    Log("update: Update pressed: asking GitHub again, then " + update::StageCommand(current_.install)[1]);
+    Log("update: Update and Relaunch pressed: asking GitHub again, then " + update::StageCommand(current_.install)[1]);
     Begin(Phase::Probing, [this] {
         net::Limits limits;
         limits.cancel = &cancel_;
@@ -378,6 +399,7 @@ void Updater::Poll() {
     const Phase was = phase_;
     phase_ = Phase::Idle;
     const update::Answer answer = answer_;
+    if (was == Phase::Checking) SaySwitchFailure();
     if (was == Phase::Checking && askedPointer_) KeepPointer(pointer_);
     if (!answer.answered) {
         // No internet, GitHub down, a rate limit or junk: nothing is said, and the next launch asks again.
@@ -437,7 +459,7 @@ std::string Updater::StepText() const {
 }
 
 void Updater::Restart() {
-    if (phase_ != Phase::Staged) return;
+    if (phase_ != Phase::Staged || switching_) return;
     std::string err;
     const std::vector<std::string> argv = update::SwapCommand(current_.install, proc::CurrentId());
     if (!hooks_.spawn(argv, current_.install.dir, err)) {
@@ -447,7 +469,7 @@ void Updater::Restart() {
         return;
     }
     Log("update: the switch to version " + stagedVersion_ + " starts when this launcher has quit (" + argv[1] + ")");
-    quit_ = true;
+    switching_ = quit_ = true;
 }
 
 void Updater::Dismiss() {

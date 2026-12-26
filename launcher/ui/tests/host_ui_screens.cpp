@@ -12,6 +12,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -223,7 +224,11 @@ public:
         err = "not in the test";
         return false;
     }
-    long VerifyEdition(Edition, std::string&) override { return 0; }
+    long VerifyEdition(Edition, std::string&) override {   // on a thread of its own
+        while (holdVerify) SDL_Delay(2);
+        return 0;
+    }
+    std::atomic<bool> holdVerify{false};
     bool RemoveEdition(Edition edition, std::string&) override {
         for (uint8_t& p : present_) p &= static_cast<uint8_t>(~edition);
         return true;
@@ -585,15 +590,23 @@ void EditUsSettings(FakeBackend& b) {
 
 std::vector<std::string> g_written;
 
+int gSwitches = 0;               // the switches to a new version MakeUpdater's updaters started
+bool gSwitchStarts = true;       // false: they do not start
+
 // An update check (updater.h) brought to `state` with no internet and no script, as the window would have it: "found"
 // (version 0.0.9 is out), "offline" (found on an earlier launch, Update pressed with no answer now), "staging" (the
 // script on its third step, until the updater goes), "staged" or "failed". "first": nothing found yet (the home as a first
-// launch has it).
-std::unique_ptr<Updater> MakeUpdater(FakeBackend& b, const std::string& state) {
+// launch has it). `script` false: not an install of the install script.
+std::unique_ptr<Updater> MakeUpdater(FakeBackend& b, const std::string& state, bool script = true) {
     update::Current current;
     current.version = "0.0.3";
-    current.install.dir = "/Users/player/Applications/STP-TPW-Launcher";
+    if (script) current.install.dir = "/Users/player/Applications/STP-TPW-Launcher";
     UpdaterHooks hooks;
+    hooks.spawn = [](const std::vector<std::string>&, const std::string&, std::string& err) {   // never the real script
+        ++gSwitches;
+        if (!gSwitchStarts) err = "no such file";
+        return gSwitchStarts;
+    };
     hooks.questions.latestRelease = [state](const tpw::net::Limits&) {
         tpw::net::Release r;
         r.answered = state != "offline";
@@ -5524,6 +5537,218 @@ void CheckUpdateBanner(SDL_Renderer* renderer) {
     }
 }
 
+// "Update and Relaunch": one press builds the update, then the launcher starts the switch once and asks to quit once, and
+// never while something is under way in it: it says what it waits for, and goes when that is over.
+void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
+    const float w = metric::kMinWidth, h = metric::kMinHeight;
+    // Only what the launcher does is looked at, not its pictures: a one-pixel viewport saves the drawing (Render).
+    const SDL_Rect pixel{0, 0, 1, 1};
+    SDL_SetRenderViewport(renderer, &pixel);
+    // Runs `ui` for `seconds`, in the window's longest steps (window.cpp), or `n` short frames: how many times it asked
+    // to quit.
+    const auto steps = [&](LauncherUi& ui, float dt, int n) {
+        int quits = 0;
+        for (int i = 0; i < n; ++i) {
+            ui.Frame(dt, w, h, 1);
+            quits += ui.TakeQuit();
+        }
+        return quits;
+    };
+    const auto run = [&](LauncherUi& ui, float seconds) { return steps(ui, 0.1f, static_cast<int>(std::lround(seconds * 10))); };
+    const auto cut = [](const std::string& text) { return text.size() < 3 || text.compare(text.size() - 3, 3, "...") == 0; };
+    gSwitchStarts = true;
+
+    for (bool ready : {false, true}) {   // the whole of it from the one press, on both homes
+        const std::string what = ready ? "relaunch, all-confirmed home: " : "relaunch, home: ";
+        FakeBackend b;
+        if (ready) FillEverything(b);
+        LauncherUi ui(renderer, b);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "found");
+        ui.SetUpdater(updater.get());
+        gSwitches = 0;
+        Check(run(ui, 3) == 0 && gSwitches == 0, what + "nothing without the press");
+        CheckEq(updater->ButtonText(), "Update and Relaunch", what + "the button's words");
+        CheckEq(ui.UpdateBannerText(), "Version 0.0.9 is out", what + "the banner's words fit beside the button");
+        const Rect button = ui.UpdateButtonRect(), banner = ui.UpdateBannerRect();
+        Check(button.w > 0 && button.x > banner.x && button.Right() < banner.Right(), what + "the button is in the banner");
+        int quits = 0;
+        ClickAt(ui, button, [&](int n) { quits += steps(ui, kDt, n); });
+        for (int i = 0; i < 2000 && updater->CurrentPhase() != Updater::Phase::Staged; ++i) {
+            SDL_Delay(2);
+            quits += steps(ui, 0, 1);
+        }
+        Check(updater->CurrentPhase() == Updater::Phase::Staged && quits == 0, what + "built");
+        Check(run(ui, 0.5f) == 0 && gSwitches == 0, what + "the banner can be read first");
+        CheckEq(ui.UpdateBannerText(), "Version 0.0.9 is ready. Relaunching", what + "the banner says so");
+        Check(ui.UpdateButtonRect().w == 0, what + "no second button");
+        Check(ui.Animating(), what + "the window keeps drawing until it goes");
+        Check(run(ui, 5) == 1 && gSwitches == 1, what + "one switch, one quit");
+    }
+
+    {   // where the installer's CI clicks (PRESS_AT in .github/installer-ci/common.sh, $PressAt in win.ps1; 1000x720)
+        FakeBackend b;
+        LauncherUi ui(renderer, b);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "found");
+        ui.SetUpdater(updater.get());
+        ui.Frame(kDt, 1000, 720, 1);
+        const Rect button = ui.UpdateButtonRect();
+        Check(button.Contains(850, 92) && button.Contains(910, 108), "relaunch, the installer's CI presses the button: it is at " +
+                  std::to_string(button.x) + "," + std::to_string(button.y) + " " + std::to_string(button.w) + "x" +
+                  std::to_string(button.h));
+    }
+    {   // the switch does not start: the launcher stays and says why
+        FakeBackend b;
+        LauncherUi ui(renderer, b);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged");
+        ui.SetUpdater(updater.get());
+        gSwitches = 0;
+        gSwitchStarts = false;
+        Check(run(ui, 5) == 0 && gSwitches == 1, "relaunch, no switch: tried once, the launcher stays open");
+        Check(ui.UpdateBannerText().rfind("Not updated: Could not start the switch", 0) == 0,
+              "relaunch, no switch: the banner says why: " + ui.UpdateBannerText());
+        gSwitchStarts = true;
+    }
+    {   // the update fails: nothing is switched
+        FakeBackend b;
+        LauncherUi ui(renderer, b);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "failed");
+        ui.SetUpdater(updater.get());
+        gSwitches = 0;
+        Check(run(ui, 5) == 0 && gSwitches == 0, "relaunch, the build failed: the launcher stays open");
+    }
+    {   // not an install of the install script
+        FakeBackend b;
+        LauncherUi ui(renderer, b);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "found", false);
+        ui.SetUpdater(updater.get());
+        ui.Frame(kDt, w, h, 1);
+        CheckEq(updater->ButtonText(), "Update", "relaunch, another install: the button promises none");
+        Check(ui.UpdateButtonRect().w > 0, "relaunch, another install: the button is there");
+    }
+
+    // Each thing the player can be in the middle of: begun with the update just built, it holds the relaunch for as long
+    // as it lasts, the banner (`banner`, on the home with nothing over it) or a notice says so, and its end lets it go.
+    static const GameOptionsFolder folder("relaunch");
+    GameFileLock game;
+    struct Busy {
+        std::string name, banner;
+        std::function<void(LauncherUi&, FakeBackend&)> begin, end;
+    };
+    const auto check = [](FakeBackend& b) {   // a check of discs that runs until Release()
+        FakeBackend::Script s;
+        s.holdOpen = true;
+        b.Queue(s);
+    };
+    const auto home = [](LauncherUi& ui, FakeBackend&) { ui.ShowScreen(LauncherUi::Screen::Home); };
+    const Busy kBusy[] = {
+        {"discs checked", "",
+         [&](LauncherUi& ui, FakeBackend& b) {
+             check(b);
+             ui.OfferPaths({"/a/one.iso"});
+         },
+         [&](LauncherUi& ui, FakeBackend& b) {
+             CheckEq(ui.RelaunchWaitsFor(), "the discs are checked", "relaunch, discs checked: what it waits for");
+             b.Release();
+             Check(run(ui, 3) == 0 && ui.CurrentScreen() == LauncherUi::Screen::Result && gSwitches == 0,
+                   "relaunch, discs checked: their result can be read");
+             ui.ShowScreen(LauncherUi::Screen::Home);
+         }},
+        {"files held over the window", "Version 0.0.9 is ready. The launcher relaunches when the drop is done",
+         [](LauncherUi& ui, FakeBackend&) {
+             ui.HandleEvent(DropEvent(SDL_EVENT_DROP_BEGIN));
+             ui.HandleEvent(DropEvent(SDL_EVENT_DROP_POSITION, 300, 200));
+         },
+         [](LauncherUi& ui, FakeBackend&) { ui.HandleEvent(DropEvent(SDL_EVENT_DROP_COMPLETE)); }},
+        {"a file window", "Version 0.0.9 is ready. The launcher relaunches when the file window is closed",
+         [](LauncherUi& ui, FakeBackend&) { ui.CountFileDialog(true); },
+         [](LauncherUi& ui, FakeBackend&) { ui.CountFileDialog(false); }},
+        {"Settings", "", [](LauncherUi& ui, FakeBackend&) { ui.ShowSettings(true); },
+         [](LauncherUi& ui, FakeBackend&) { ui.ShowSettings(false); }},
+        {"an edition's check, Settings closed again",
+         "Version 0.0.9 is ready. The launcher relaunches when the check of an edition is done",
+         [&](LauncherUi& ui, FakeBackend& b) {
+             b.FillAll(assets::kEditionUs);
+             b.holdVerify = true;
+             ui.ShowSettings(true);
+             steps(ui, kDt, 2);
+             ClickAt(ui, ui.VerifyButtonRect(0), [&](int n) { steps(ui, kDt, n); });
+             ui.ShowSettings(false);
+             run(ui, 5);   // the notice that it waits, read
+         },
+         [&](LauncherUi&, FakeBackend& b) {
+             b.holdVerify = false;
+             SDL_Delay(50);
+         }},
+        {"About", "", [](LauncherUi& ui, FakeBackend&) { ui.ShowAbout(true); },
+         [](LauncherUi& ui, FakeBackend&) { ui.ShowAbout(false); }},
+        {"Mods", "",
+         [](LauncherUi& ui, FakeBackend&) {
+             ui.SetMods({EnableStrikes()});
+             ui.ShowMods(true);
+         },
+         [](LauncherUi& ui, FakeBackend&) { ui.ShowMods(false); }},
+        {"the missing files", "", [](LauncherUi& ui, FakeBackend&) { ui.ShowMissing(0); },
+         [](LauncherUi& ui, FakeBackend&) { ui.ShowMissing(-1); }},
+        {"the customized settings", "", [](LauncherUi& ui, FakeBackend&) { ui.ShowEdited(0); },
+         [](LauncherUi& ui, FakeBackend&) { ui.ShowEdited(-1); }},
+        {"choosing what to play", "",
+         [](LauncherUi& ui, FakeBackend& b) {
+             FillEverything(b);
+             ui.ShowScreen(LauncherUi::Screen::Play);
+         },
+         home},
+        {"the button held", "Version 0.0.9 is ready. The launcher relaunches when you are done here",
+         [](LauncherUi& ui, FakeBackend&) {
+             ui.HandleEvent(MotionEvent(4, 4));
+             ui.HandleEvent(ButtonEvent(SDL_EVENT_MOUSE_BUTTON_DOWN, 4, 4));
+         },
+         [](LauncherUi& ui, FakeBackend&) { ui.HandleEvent(ButtonEvent(SDL_EVENT_MOUSE_BUTTON_UP, 4, 4)); }},
+        {"a game playing", "Version 0.0.9 is ready. The launcher relaunches when the game has quit",
+         [&](LauncherUi& ui, FakeBackend&) {
+             ui.SetGameSettings(folder.source);
+             Check(game.Take(folder.source.userFolder(1)), "relaunch, a game playing: the test's game has its folder");
+         },
+         [&](LauncherUi&, FakeBackend&) { game.Release(); }},
+    };
+    for (const Busy& busy : kBusy) {
+        const std::string what = "relaunch, " + busy.name + ": ";
+        FakeBackend b;
+        LauncherUi ui(renderer, b);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged");
+        ui.SetUpdater(updater.get());
+        gSwitches = 0;
+        Check(run(ui, 0.5f) == 0, what + "not gone yet");
+        busy.begin(ui, b);
+        ui.Frame(kDt, w, h, 1);
+        ui.Frame(kDt, w, h, 1);
+        if (busy.banner.empty())
+            Check(ui.NoticeRect().w > 0, what + "a notice says the update is ready");
+        else
+            CheckEq(ui.UpdateBannerText(), busy.banner, what + "the banner says what it waits for");
+        Check(run(ui, 6) == 0 && gSwitches == 0, what + "the launcher stays open");
+        Check(!ui.RelaunchWaitsFor().empty() && updater->CurrentPhase() == Updater::Phase::Staged, what + "it waits");
+        busy.end(ui, b);
+        Check(run(ui, 0.5f) == 0, what + "not under the player's hand");
+        Check(run(ui, 8) == 1 && gSwitches == 1, what + "over: one switch, one quit");
+        Check(!cut(ui.UpdateBannerText()), what + "the banner's words fit");
+    }
+
+    {   // Play pressed before it goes: the game plays, nothing is switched (the update waits built for another press)
+        FakeBackend b;
+        FillEverything(b);
+        LauncherUi ui(renderer, b);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged");
+        ui.SetUpdater(updater.get());
+        gSwitches = 0;
+        int quits = run(ui, 0.5f);
+        ClickAt(ui, ui.ReadyPlayRect(0), [&](int n) { quits += steps(ui, kDt, n); });
+        quits += run(ui, 5);
+        LaunchChoice choice;
+        Check(quits == 0 && gSwitches == 0 && ui.TakePlay(choice), "relaunch, Play pressed: Play wins");
+    }
+    SDL_SetRenderViewport(renderer, nullptr);
+}
+
 // The real backend over an empty data folder: neither edition asks for a program of the game, so each edition is
 // counted exactly as the importer counts it and the program's record is optional. The folder is made under the screens
 // folder and removed again.
@@ -5764,7 +5989,7 @@ void CheckNeededCounts() {
 }
 
 int main(int argc, char** argv) {
-    bool languageOnly = false, headlinesOnly = false;
+    bool languageOnly = false, headlinesOnly = false, relaunchOnly = false;
     std::string dir;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--language-only") languageOnly = true;
@@ -5774,9 +5999,10 @@ int main(int argc, char** argv) {
             std::printf("%d checks, %d failures\n", g_checks, g_failures);
             return g_failures ? 1 : 0;
         }
+        else if (std::string(argv[i]) == "--relaunch-only") relaunchOnly = true;
         else if (dir.empty()) dir = argv[i];
         else {
-            std::fprintf(stderr, "usage: %s [--language-only | --headlines-only | --counts-only] [screens-directory]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--language-only | --headlines-only | --counts-only | --relaunch-only] [screens-directory]\n", argv[0]);
             return 1;
         }
     }
@@ -5789,7 +6015,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (!languageOnly && !headlinesOnly) {
+    if (!languageOnly && !headlinesOnly && !relaunchOnly) {
         CheckTexts();
         CheckNeededCounts();
         CheckNoProgram(dir);
@@ -5803,6 +6029,8 @@ int main(int argc, char** argv) {
         CheckImportHeadlines(renderer);
         CheckInstallerHeadline(renderer);
         CheckProblemLines();
+    } else if (renderer && relaunchOnly) {   // "Update and Relaunch" alone, likewise
+        CheckUpdateAndRelaunch(renderer);
     } else if (renderer) {
         CheckLanguages(renderer);
         CheckLanguageUnlocks(renderer);
@@ -5837,6 +6065,7 @@ int main(int argc, char** argv) {
             CheckTitleVersion(renderer);
             CheckHeaderAndSizes(renderer);
             CheckUpdateBanner(renderer);
+            CheckUpdateAndRelaunch(renderer);
             CheckEdited(renderer);
         }
     }
@@ -5847,7 +6076,7 @@ int main(int argc, char** argv) {
     // working on a screen; the ctest draws them all).
     const char* only = std::getenv("TPW_UI_SHOTS");
     const auto wanted = [&](const std::string& name) {
-        if (headlinesOnly) return false;
+        if (headlinesOnly || relaunchOnly) return false;
         if (languageOnly) return name == "80-language-official-unlocked" || name == "81-language-unofficial-unlocked";
         if (only == nullptr || *only == 0) return true;
         std::string parts = only;

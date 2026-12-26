@@ -1,5 +1,5 @@
-// updater.h: the update check and the Update button (port_README.md, "Updates"; notes/updater-and-offline.md in the
-// monorepo for the why).
+// updater.h: the update check and the "Update and Relaunch" button (port_README.md, "Updates";
+// notes/updater-and-offline.md in the monorepo for the why).
 //
 // The check: at every launcher start, in the background, never delaying the window. It compares the
 // newest release (net::LatestRelease) with this launcher's version, on every install: releases only (the maintainer's decision,
@@ -9,13 +9,16 @@
 // later launches, offline too, until an answer says this launcher is current. (Once a day before 0.3.0: a release went
 // unseen for up to a day.)
 //
-// The Update button: an install made by install.sh (install.ps1 on Windows) is a folder DIR with source/ (the clone),
-// build/ (this launcher), build-next/ and channel.txt. Update runs `install.sh --update --stage --dir DIR` (never
-// --dev, whatever channel.txt says, so the script goes to the newest release), which builds it into build-next and
-// changes nothing else, and shows its STEP lines; its last line is RESULT ok VERSION or RESULT fail REASON. Then
-// "Restart to update" starts `install.sh --swap-and-launch --wait-pid PID --dir DIR` on its own and quits: the script
-// waits for this process to end, switches build-next in and starts the new launcher. Anything else (a prebuilt
-// download, a build of one's own) gets the release page in the browser instead.
+// The button (ButtonText): an install made by install.sh (install.ps1 on Windows) is a folder DIR with source/ (the
+// clone), build/ (this launcher), build-next/ and channel.txt. Its "Update and Relaunch" runs
+// `install.sh --update --stage --dir DIR` (never --dev, whatever channel.txt says, so the script goes to the newest
+// release), which builds it into build-next and changes nothing else, and shows its STEP lines; its last line is
+// RESULT ok VERSION or RESULT fail REASON. Built, the launcher relaunches by itself, with no second press (the maintainer,
+// 2026-12-25), as soon as nothing is under way in it (LauncherUi::RelaunchWaitsFor): it starts
+// `install.sh --swap-and-launch --wait-pid PID --dir DIR` on its own and quits, and the script waits for this process to
+// end, switches build-next in and starts the new launcher. When that fails it starts this one again, which says why
+// (TakeSwitchFailure) and tries again only when the button is pressed. Anything else (a prebuilt download, a build of
+// one's own) has the button "Update", which promises no relaunch, and gets the release page in the browser instead.
 #pragma once
 
 #include <atomic>
@@ -82,6 +85,9 @@ Install FindInstall(const std::string& exeDir);
 // folder is in build\ keeps the swap from renaming it.
 std::vector<std::string> StageCommand(const Install& install);
 std::vector<std::string> SwapCommand(const Install& install, unsigned long pid);
+// Why the last switch failed, once: the script writes DIR/switch-failed.txt and opens this launcher again, and reading
+// it deletes it. Empty when none did.
+std::string TakeSwitchFailure(const Install& install);
 // "STEP 2/4 Downloading the source": true with the numbers and the words.
 bool ParseStep(const std::string& line, int& step, int& steps, std::string& words);
 // "RESULT ok 0.0.4" or "RESULT fail Couldn't reach GitHub": true with ok and the rest.
@@ -132,7 +138,7 @@ public:
         Checking,   // the background check
         Probing,    // Update pressed: asking again first, so that no internet says so at once
         Staging,    // the script builds the new version (StepText)
-        Staged,     // built: "Restart to update"
+        Staged,     // built: the window calls Restart as soon as nothing is under way in the launcher
         Failed,     // the script failed (FailReason); nothing was changed
     };
     using Hooks = UpdaterHooks;
@@ -163,6 +169,8 @@ public:
     bool Offline() const { return offline_; }
     // True for an install made by install.sh: Update updates in place; otherwise it opens the release page.
     bool ScriptInstall() const { return current_.install.Found(); }
+    // The button's words: only an install that updates in place promises the relaunch.
+    const char* ButtonText() const { return ScriptInstall() ? "Update and Relaunch" : "Update"; }
     std::string WhatsNewUrl() const;
     // Staging: "Downloading the source (step 2 of 4)".
     std::string StepText() const;
@@ -171,8 +179,9 @@ public:
     // True while the banner moves (Probing, Staging).
     bool Moving() const { return phase_ == Phase::Probing || phase_ == Phase::Staging; }
 
-    void Update();    // the Update button (a script install)
-    void Restart();   // "Restart to update": starts the switch and asks the window to close (TakeQuit)
+    void Update();    // "Update and Relaunch" (a script install)
+    void Restart();   // Staged: starts the switch, once, and asks the window to close (TakeQuit)
+    bool Switching() const { return switching_; }   // the switch is started and waits for this launcher to end
     void Dismiss();   // Failed: back to the banner
     bool TakeQuit();
     // A line for the window's notice ("Already up to date"), once.
@@ -181,6 +190,7 @@ public:
 private:
     void Log(const std::string& line);
     void Begin(Phase phase, std::function<void()> job);
+    void SaySwitchFailure();
     void Remember(const std::string& found);
     void KeepPointer(const net::OnlinePointer& pointer);
     bool Usable(const std::string& found) const;
@@ -195,7 +205,8 @@ private:
     bool offline_ = false;
     Phase phase_ = Phase::Idle;
     std::string failReason_, stagedVersion_, notice_;
-    bool quit_ = false;
+    std::string switchFailure_;   // TakeSwitchFailure's, until the banner says it (SaySwitchFailure)
+    bool switching_ = false, quit_ = false;
     long long checkTime_ = 0;
 
     // Shared with the background thread, under mutex_.

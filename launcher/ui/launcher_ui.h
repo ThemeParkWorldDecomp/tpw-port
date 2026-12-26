@@ -342,7 +342,8 @@ public:
     bool Animating() const;
     // True once, after the Play button: the choice to start.
     bool TakePlay(LaunchChoice& out);
-    // True once, after "Restart to update": the update waits for this launcher to quit, and the window closes.
+    // True once, when an update is built and nothing is under way here (RelaunchWaitsFor): the update waits for this
+    // launcher to quit, and the window closes.
     bool TakeQuit();
     // After Play (launcher/ui/starting.cpp): the Starting screen, the screen Play was pressed on dimmed under a box with
     // a progress bar. `behind`: a picture of that screen to show instead of drawing it again (the window's, which keeps
@@ -470,6 +471,16 @@ public:
     }
     // The update banner in the last frame, in points (empty when not shown).
     Rect UpdateBannerRect() const { return updateBannerRect_; }
+    // Its Update button and its text as drawn (cut with an ellipsis when it did not fit), empty when not shown.
+    Rect UpdateButtonRect() const { return updateButtonRect_; }
+    const std::string& UpdateBannerText() const { return updateBannerText_; }
+    // What a built update waits for before the launcher closes and relaunches, as the banner says it ("the game has
+    // quit"); empty when nothing is under way. Anything the player could lose or be in the middle of counts.
+    std::string RelaunchWaitsFor() const;
+    // The Settings box's "Check again" of an edition as last drawn.
+    Rect VerifyButtonRect(int index) const { return settingsOpen_ ? verifyRects_[index] : Rect{}; }
+    // As a file dialog of the system's opening (true) and answering (false), for the tests.
+    void CountFileDialog(bool open) { fileDialogs_ += open ? 1 : -1; }
     // The Settings box's Stereo panning switch where the last frame drew it, in points (empty when the box is closed).
     Rect SoundPanRect() const { return settingsOpen_ ? soundPanRect_ : Rect{}; }
     // The Settings box's Show Ride Badges switch where the last frame drew it, in points (empty when the box is closed or
@@ -582,6 +593,7 @@ private:
     void FinishImport(const assets::ImportReport& report);
     void PollDialogs();
     void PollVerify();
+    void PollRelaunch(float dt);
     void Browse(bool folder, DialogPurpose purpose);
     void RefreshStatus();
     bool AnyPlayable() const;
@@ -737,7 +749,11 @@ private:
     Rect titleRect_;           // last frame's title, its version label and the header's buttons
     Rect titleVersionRect_;
     Rect headerButtonsRect_;
-    Rect updateBannerRect_;    // last frame's update banner
+    Rect updateBannerRect_;    // last frame's update banner, its Update button and its text
+    Rect updateButtonRect_;
+    std::string updateBannerText_;
+    float relaunchIdle_ = 0;   // how long a built update has found nothing under way (PollRelaunch)
+    bool relaunchTold_ = false;   // the notice that it waits was shown
     std::string logsFolder_;
     ShowLogsFn showLogs_ = nullptr;
     ExportLogsFn exportLogs_ = nullptr;
@@ -769,6 +785,7 @@ private:
         std::string err;
     };
     std::future<VerifyResult> verify_;
+    Rect verifyRects_[3];
     int verifyIndex_ = -1;
     int armedRemove_ = -1;
     std::string settingsMessage_;
@@ -835,6 +852,7 @@ private:
     float noticeLeft_ = 0;
 
     std::shared_ptr<DialogInbox> inbox_;
+    int fileDialogs_ = 0;      // the system's file dialogs still open (Browse, PollDialogs)
 
     // Starting.
     Screen startingFrom_ = Screen::Home;

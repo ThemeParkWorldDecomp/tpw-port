@@ -20,6 +20,7 @@
 #                    is installed and never chooses what an update gets
 #   last-build.log   the output of the last build (on a terminal, of the downloads too), with no user name, home folder
 #                    or computer name in it
+#   switch-failed.txt  why a switch the launcher asked for failed; the launcher says it once and deletes the file
 #   .tpw-installer   marks the folder as this script's, so that it never writes into a folder that is somebody else's
 # Game files and saves are not in DIR (they are in the launcher's data folder, ~/Library/Application Support/
 # STP-TPW Launcher on a Mac, ~/.local/share/STP-TPW Launcher on Linux), and this script never touches them, but for
@@ -212,7 +213,7 @@ Options:
 After installing, open STP/TPW Launcher from your Applications folder (Launchpad, Spotlight or the Finder), or open
 a new Terminal window and type themepark, from any folder, to play.
 Run the same line again, or type themepark update, to update. Both follow the newest release unless --dev is added
-each time; so does the launcher's Update button, which never adds --dev.
+each time; so does the launcher's Update and Relaunch button, which never adds --dev.
 EOF
 }
 
@@ -248,7 +249,7 @@ The compiler must be GCC 13 or clang 18, or newer; CXX=g++-13 (in front of sh) n
 After installing, open STP/TPW Launcher from your applications menu, or open a new terminal window and type themepark,
 from any folder, to play.
 Run the same line again, or type themepark update, to update. Both follow the newest release unless --dev is added
-each time; so does the launcher's Update button, which never adds --dev.
+each time; so does the launcher's Update and Relaunch button, which never adds --dev.
 EOF
 }
 
@@ -293,8 +294,20 @@ disarm_traps() {
     trap - INT TERM HUP
 }
 
+# Set by run_swap once the launcher that asked for the switch has closed: a switch that fails from there on opens the
+# launcher that is still in DIR/build again (it closed by itself, so the player would be left with none), which says why
+# from switch-failed.txt. It switches nothing without another press of its button, so this cannot go round.
+REOPEN=0
+
 die() {
     disarm_traps
+    if [ "$REOPEN" = 1 ]; then
+        REOPEN=0
+        if [ -x "$DIR/build/tpw_launcher" ]; then
+            printf '%s\n' "$*" 2>/dev/null >"$DIR/switch-failed.txt" || :
+            launch
+        fi
+    fi
     if [ "$UI" = tty ]; then
         ui_fail "$*"
     else
@@ -322,6 +335,7 @@ stopped() {
         return 0
     fi
     disarm_traps
+    REOPEN=0   # ended from outside (the computer shutting down, say): nothing is opened
     if [ "$UI" = tty ]; then
         stop_children
         ui_stopped
@@ -1783,6 +1797,7 @@ do_swap() {
         die "Couldn't move the new launcher into place. The old one was put back."
     fi
     write_channel "$new_channel"
+    rm -f -- "$DIR/switch-failed.txt"
     VERSION=$new_version
     if [ "$had_build" = 1 ]; then
         info "Switched to version $VERSION. The one before is kept in $DIR/build-prev."
@@ -1919,7 +1934,7 @@ if [ "$1" = update ]; then
     done)
     if [ -n "$running" ]; then
         echo "themepark: the launcher is running (process ${running% })." >&2
-        echo "Quit it, or press its Update button, then run themepark update again." >&2
+        echo "Quit it, or press its Update and Relaunch button, then run themepark update again." >&2
         exit 1
     fi
     if [ -n "$playing" ]; then
@@ -2466,6 +2481,7 @@ run_swap() {
         step "Waiting for the launcher to close"
         ui_active launcher "waiting for the launcher to close"
         wait_for_exit "$WAIT_PID"
+        [ "$LAUNCH" = 0 ] || REOPEN=1
         wait_for_apps   # and for a game its Play started (its own application in build/)
         ui_done launcher "closed"
     fi
@@ -2480,6 +2496,7 @@ run_swap() {
         VERSION=$(info_get "$DIR/build/install-info.txt" version)
         ui_done swap "nothing was waiting in build-next"
     fi
+    REOPEN=0
     step "$APPS_STEP"
     add_app
     if [ "$LAUNCH" = 1 ]; then
@@ -2841,7 +2858,7 @@ install_processes() {
 
 # What this script puts in DIR (the list at the top of this file, the scratch files of a run and the stand-in
 # launcher's record in a test), and nothing else: anything not on the list is kept, and DIR with it.
-OWN_ENTRIES="source build build-next build-prev bin channel.txt channel.txt.tmp last-build.log .last-build-status .themepark-check stub-launch.txt .tpw-installer"
+OWN_ENTRIES="source build build-next build-prev bin channel.txt channel.txt.tmp last-build.log .last-build-status switch-failed.txt .themepark-check stub-launch.txt .tpw-installer"
 
 # Removes DIR/$1, one of OWN_ENTRIES, as itself: a link is unlinked and never followed, and a folder is deleted with
 # what it holds (rm -r does not follow the links inside it either).

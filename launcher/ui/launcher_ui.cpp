@@ -33,6 +33,7 @@ constexpr const char* kEditedLabel = "Customized settings";
 constexpr const char* kRideBadgesLine = "Rides not in the standard edition get a GOLD or PS1 corner badge in Buy Ride";
 constexpr size_t kLogLimit = 4000;     // rows kept in the checking log
 constexpr float kNoticeSeconds = 4.5f;
+constexpr float kRelaunchSeconds = 1.0f;   // nothing under way for this long before a built update relaunches
 constexpr float kStartupNoticeSeconds = 9.0f;   // the startup check's notice: the window may still be opening
 constexpr float kBannerHeight = 44;    // the update banner under the title (DrawUpdateBanner)
 constexpr const char* kAboutLabel = "About / Game Data";   // the header's third button (DrawHeader)
@@ -248,6 +249,7 @@ void LauncherUi::Browse(bool folder, DialogPurpose purpose) {
         return;
     }
     auto* request = new DialogRequest;
+    ++fileDialogs_;
     request->inbox = inbox_;
     request->purpose = static_cast<int>(purpose);
     request->deliver = [](void* inbox, int p, std::vector<std::string> paths, std::string error) {
@@ -268,6 +270,7 @@ void LauncherUi::PollDialogs() {
         results.swap(inbox_->results);
     }
     for (DialogInbox::Result& r : results) {
+        --fileDialogs_;
         if (!r.error.empty()) {
             ShowNotice("The file dialog failed: " + r.error, true);
             continue;
@@ -685,7 +688,7 @@ void LauncherUi::SetGold(int index, bool on) {
 
 bool LauncherUi::Animating() const {
     return ui_.Animating() || dragging_ || noticeLeft_ > 0 || screen_ == Screen::Checking || verify_.valid() ||
-           (updater_ != nullptr && updater_->Moving());
+           (updater_ != nullptr && updater_->Moving()) || relaunchIdle_ > 0;
 }
 
 void LauncherUi::SetUpdater(Updater* updater) {
@@ -696,6 +699,52 @@ void LauncherUi::SetUpdater(Updater* updater) {
 
 bool LauncherUi::TakeQuit() {
     return updater_ != nullptr && updater_->TakeQuit();
+}
+
+std::string LauncherUi::RelaunchWaitsFor() const {
+    if (backend_.Running() || roundStarted_ || !queued_.empty() || screen_ == Screen::Checking)
+        return "the discs are checked";
+    if (verify_.valid()) return "the check of an edition is done";
+    if (dragging_ || !dropped_.empty()) return "the drop is done";
+    if (fileDialogs_ > 0) return "the file window is closed";
+    if (screen_ != Screen::Home || gameDataReturn_ || playChosen_) return "you are back on the first screen";
+    if (aboutOpen_ || settingsOpen_ || modsOpen_ || licensesOpen_ || editedOpen_ >= 0 || missingOpen_ >= 0 ||
+        !languageOffers_.empty())
+        return "the open box is closed";
+    if (input_.down || input_.pressed || input_.released || noticeLeft_ > 0) return "you are done here";
+    // A game of this data folder still playing (opened from a launcher before this one). On Windows the switch cannot
+    // rename the folder a running program is in, on a Mac it would wait for it, and after "Back to the launcher after
+    // playing" there would be two.
+    if (gameSource_.userFolder)
+        for (int edition : {0, 1})
+            if (GameIsRunning(gameSource_.userFolder(edition))) return "the game has quit";
+    return {};
+}
+
+// "Update and Relaunch" is one press: once the update is built the launcher closes and the new one opens, never under
+// something the player is in the middle of. It has to be idle for a moment, so that closing one box to open another is
+// not taken for it, and the banner is read.
+void LauncherUi::PollRelaunch(float dt) {
+    if (updater_ == nullptr || updater_->CurrentPhase() != Updater::Phase::Staged || updater_->Switching()) {
+        relaunchIdle_ = 0;
+        relaunchTold_ = false;
+        return;
+    }
+    const std::string waits = RelaunchWaitsFor();
+    if (waits.empty()) {
+        relaunchIdle_ += dt;
+        if (relaunchIdle_ < kRelaunchSeconds) return;
+        relaunchIdle_ = 0;
+        updater_->Restart();
+        return;
+    }
+    relaunchIdle_ = 0;
+    // The banner says what it waits for; where it is hidden (another screen, a box over the home) a notice does, once.
+    const bool hidden = screen_ != Screen::Home || aboutOpen_ || settingsOpen_ || modsOpen_ || editedOpen_ >= 0 ||
+                        missingOpen_ >= 0 || !languageOffers_.empty();
+    if (relaunchTold_ || !hidden || noticeLeft_ > 0) return;
+    relaunchTold_ = true;
+    ShowNotice("Version " + updater_->StagedVersion() + " is ready. The launcher relaunches when " + waits, false);
 }
 
 bool LauncherUi::TakePlay(LaunchChoice& out) {
@@ -814,8 +863,9 @@ float LauncherUi::DrawHeader(const Rect& w, bool buttons) {
 }
 
 // The update banner (updater.h) under the title on both homes, while there is something to say: the version the check
-// found, with What's new and Update; the update's steps while it builds; "Restart to update" once it is built; why it did
-// not finish. Returns where the screen goes on below it.
+// found, with What's new and "Update and Relaunch" (Updater::ButtonText); the update's steps while it builds; once it is
+// built, that the launcher relaunches or what that waits for; why it did not finish. Returns where the screen goes on
+// below it.
 float LauncherUi::DrawUpdateBanner(const Rect& w, float top) {
     updateBannerRect_ = Rect{};
     if (updater_ == nullptr || !updater_->Visible()) return top;
@@ -847,10 +897,12 @@ float LauncherUi::DrawUpdateBanner(const Rect& w, float top) {
             ui_.ProgressBar({x, r.CentreY() - 9, 140, 18}, -1);
             x -= 12;
             break;
-        case Phase::Staged:
-            line = "Version " + updater_->StagedVersion() + " is ready";
-            if (button("update-restart", "Restart to update", ButtonKind::Go, true)) updater_->Restart();
+        case Phase::Staged: {
+            const std::string waits = RelaunchWaitsFor();
+            line = "Version " + updater_->StagedVersion() + " is ready. " +
+                   (waits.empty() ? "Relaunching" : "The launcher relaunches when " + waits);
             break;
+        }
         case Phase::Failed:
             line = "Not updated: " + updater_->FailReason();
             if (button("update-ok", "OK", ButtonKind::Quiet, true)) updater_->Dismiss();
@@ -860,11 +912,14 @@ float LauncherUi::DrawUpdateBanner(const Rect& w, float top) {
             break;
         default: {
             line = "Version " + updater_->Found() + " is out";
-            // A launcher installed by the install script updates itself; the Flatpak (Linux) is updated by the themepark
-            // command on the host, outside the sandbox, so it says so; an AppImage (Linux, APPIMAGE set by its runtime) is
-            // never replaced from inside, so it says to download the new one and opens the release page; any other opens
-            // the release page.
-            if (button("update-go", "Update", ButtonKind::Go, !updater_->Offline() && phase == Phase::Idle)) {
+            // A launcher installed by the install script updates itself and relaunches; the Flatpak (Linux) is updated by
+            // the themepark command on the host, outside the sandbox, so it says so; an AppImage (Linux, APPIMAGE set by
+            // its runtime) is never replaced from inside, so it says to download the new one and opens the release page;
+            // any other opens the release page.
+            const bool go = button("update-go", updater_->ButtonText(), ButtonKind::Go,
+                                   !updater_->Offline() && phase == Phase::Idle);
+            updateButtonRect_ = {x + 8, by, r.Right() - 8 - (x + 8), bh};
+            if (go) {
                 if (updater_->ScriptInstall()) updater_->Update();
 #ifdef __linux__
                 else if (std::getenv("FLATPAK_ID") != nullptr)
@@ -889,8 +944,9 @@ float LauncherUi::DrawUpdateBanner(const Rect& w, float top) {
         }
     }
     const float tx = r.x + 14;
-    text_.Draw(style::kBodyBold, tx, r.CentreY() - text_.LineHeight(style::kBodyBold) * 0.5f,
-               text_.Fit(style::kBodyBold, line, std::max(0.0f, x - tx), false), colour::kInk);
+    updateBannerText_ = text_.Fit(style::kBodyBold, line, std::max(0.0f, x - tx), false);
+    text_.Draw(style::kBodyBold, tx, r.CentreY() - text_.LineHeight(style::kBodyBold) * 0.5f, updateBannerText_,
+               colour::kInk);
     return r.Bottom() + metric::kGap;
 }
 
@@ -1722,7 +1778,8 @@ void LauncherUi::DrawSettings(const Rect& w) {
             if (ui_.Button("remove-" + id, {x, by, rw, bh}, "Remove", ButtonKind::Danger, !busy && present))
                 armedRemove_ = i;
             x -= vw + 8;
-            if (ui_.Button("verify-" + id, {x, by, vw, bh}, "Check again", ButtonKind::Plain, !busy && present)) {
+            verifyRects_[i] = {x, by, vw, bh};
+            if (ui_.Button("verify-" + id, verifyRects_[i], "Check again", ButtonKind::Plain, !busy && present)) {
                 verifyIndex_ = i;
                 settingsMessage_.clear();
                 ImportBackend* backend = &backend_;
@@ -2781,7 +2838,8 @@ void LauncherUi::Frame(float dt, float width, float height, float scale) {
     ui_.SetInteractive(!overlay && !dragging_);
     tilesShown_ = false;
     readyShown_ = false;
-    showLogsRect_ = titleRect_ = titleVersionRect_ = headerButtonsRect_ = updateBannerRect_ = Rect{};
+    showLogsRect_ = titleRect_ = titleVersionRect_ = headerButtonsRect_ = updateBannerRect_ = updateButtonRect_ = Rect{};
+    updateBannerText_.clear();
     exportLogsRect_ = openDownloadsRect_ = modsButtonRect_ = modsOnRect_ = modsDiamondRect_ = Rect{};
     aboutButtonRect_ = settingsButtonRect_ = Rect{};
     if (!aboutOpen_) licensesOpen_ = false;
@@ -2841,6 +2899,7 @@ void LauncherUi::Frame(float dt, float width, float height, float scale) {
     else if (stale != nullptr && !overlay)
         noticeRect_ = ui_.Notice(window, ContentStaleNotice(stale->content), colour::kYellowSoft);
     ui_.End();
+    PollRelaunch(dt);   // last: what this frame's clicks started counts
 }
 
 }  // namespace tpw::ui

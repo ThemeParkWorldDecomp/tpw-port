@@ -120,12 +120,8 @@ fake_dev_change() {
     git_f commit -q -m "A change on main"
 }
 
-fake_init() {
-    git init -q -b main "$SUBREPO"
-    printf 'stand-in for the translation\n' >"$SUBREPO/README"
-    git -C "$SUBREPO" add README
-    git -C "$SUBREPO" -c user.name=ci -c user.email=ci@example.invalid -c commit.gpgsign=false commit -q -m "tpw-decomp"
-    git init -q -b main "$FAKE"
+# The build that makes the stand-in launcher, in the repository FAKE.
+fake_build_files() {
     mkdir -p "$FAKE/launcher"
     printf '%s\n' \
         'BUILD := build' \
@@ -171,11 +167,84 @@ if [ "$(basename "$here")" = build ]; then
     printf 'STP/TPW Launcher v@VERSION@ args=%s cwd=%s\n' "$*" "$PWD" >>"$here/../stub-launch.txt"
 fi
 EOF
+}
+
+fake_init() {
+    git init -q -b main "$SUBREPO"
+    printf 'stand-in for the translation\n' >"$SUBREPO/README"
+    git -C "$SUBREPO" add README
+    git -C "$SUBREPO" -c user.name=ci -c user.email=ci@example.invalid -c commit.gpgsign=false commit -q -m "tpw-decomp"
+    git init -q -b main "$FAKE"
+    fake_build_files
     # the installer is in the repository, as in tpw-port: the launcher's updater runs source/install.sh
     cp "$INSTALL_SH" "$FAKE/install.sh"
     git_f add -A
     git_f submodule add -q "$SUBREPO" tpw-decomp
     fake_set_version 0.0.1-dev "The first commit"
+}
+
+# ---- the launcher's own button
+
+# A build waits in build-next: a switch to it that fails once the launcher has closed (the build does not say the version
+# it should) switches nothing and opens the launcher in use, version VERSION, again.
+failed_switch() { # OUT VERSION
+    local was
+    was=$(launch_count "$DIR" "STP/TPW Launcher v$2 args= cwd=$DIR")
+    cp "$DIR/build-next/install-info.txt" "$C/info-before"
+    sed 's/^version=.*/version=0.9.9/' "$C/info-before" >"$DIR/build-next/install-info.txt"
+    sleep 1 &
+    run_file "$1" "$DIR/source/install.sh" --swap-and-launch --wait-pid "$!" --dir "$DIR"
+    fail_run "$1" 'does not answer with version 0\.9\.9'
+    check_build "$DIR" "$2" stable
+    wait_for_count "$DIR" "STP/TPW Launcher v$2 args= cwd=$DIR" "$was" || bad "the failed switch left the player with no launcher"
+    grep -q 'does not answer with version 0\.9\.9' "$DIR/switch-failed.txt" || bad "the launcher is not told why the switch failed"
+    cp "$C/info-before" "$DIR/build-next/install-info.txt"
+}
+
+# The real launcher of DIR/build (a real build) hears of the release VERSION (a stand-in for curl answers as GitHub does)
+# and its "Update and Relaunch" is pressed in its window (SDL's dummy video: no screen needed). An earlier check had found
+# VERSION too, so the button is there from the first frame; it takes a press once this start's check is done, so the
+# pointer clicks there several times, and one stage and one switch come of it (host_ui_screens.cpp holds the button to
+# PRESS_AT). From there on it goes by itself: the build beside the one in use, the launcher's exit, the switch, the new
+# version's start. VERSION is a release of release-repo whose build is the stand-in, which notes that start.
+PRESS_AT=880,100
+press_update() { # VERSION
+    local pid old frame
+    note "one press of Update and Relaunch: to $1"
+    old=$(sed -n 's/^version=//p' "$DIR/build/install-info.txt")
+    FAKE="$C/release-repo"
+    fake_build_files
+    printf '%s\n' "$1" >"$FAKE/launcher/VERSION.txt"
+    git_f add -A
+    git_f commit -q -m "Release $1"
+    git_f tag "v$1"
+    printf '#!/bin/sh\necho "302 https://github.com/ThemeParkWorldDecomp/tpw-port/releases/tag/v%s"\n' "$1" >"$C/curl"
+    chmod 755 "$C/curl"
+    mkdir "$C/press-data"
+    printf '[launcher]\nupdate_found=%s\n' "$1" >"$C/press-data/launcher.ini"
+    set -- "$1"
+    for frame in 60 150 240 330 420 510 600; do set -- "$@" --window-click "$PRESS_AT@$frame"; done
+    (cd "$DIR" && shift && TPW_NET_CURL="$C/curl" SDL_VIDEO_DRIVER=dummy exec "$DIR/build/tpw_launcher" --data "$C/press-data" \
+        --window-size 1000x720 "$@") >"$C/press.txt" 2>&1 </dev/null &
+    pid=$!
+    for _ in $(seq 300); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid"
+        cat "$C/press.txt"
+        bad "the launcher was still open five minutes after the press"
+    fi
+    wait "$pid" || { cat "$C/press.txt"; bad "the launcher did not close as it should"; }
+    grep -E '^(launcher: scripted|update)' "$C/press.txt"
+    expect_eq "presses" "$(grep -c '^update: Update and Relaunch pressed' "$C/press.txt")" 1
+    expect_eq "switches" "$(grep -c '^update: the switch to version .* starts when' "$C/press.txt")" 1
+    wait_for_count "$DIR" "STP/TPW Launcher v$1 args= cwd=$DIR" 0 || bad "the new launcher did not open by itself"
+    check_build "$DIR" "$1" stable
+    expect_in "$DIR/build-prev/install-info.txt" "version=$old"
+    [ ! -e "$DIR/build-next" ] || bad "the press left a build-next"
+    expect_eq "starts of the new launcher" "$(launch_count "$DIR" "STP/TPW Launcher v$1 args= cwd=$DIR")" 1
 }
 
 # ---- looking at what is there

@@ -23,8 +23,10 @@
 # The `real` jobs make one real build per runner (no stand-in): a local tag on a copy of this checkout, built by the
 # installer the way a player's machine builds it, with no build tools on the PATH (on Linux, with the packages the
 # installer installs itself; linux-real then runs the launcher's Update button's run against a newer tag, a second
-# build). They need the checkout's submodules with their relative addresses (tpw-port's .gitmodules), so they only run
-# in tpw-port or a fork that has tpw-decomp and tpw-mods beside it.
+# build). Last, that launcher's own "Update and Relaunch" is pressed once and must do the rest by itself: a stand-in
+# newer release is built, the launcher closes, and the new one opens. They need the checkout's submodules with their
+# relative addresses (tpw-port's .gitmodules), so they only run in tpw-port or a fork that has tpw-decomp and tpw-mods
+# beside it.
 #
 # The `public` jobs run only by hand (Run workflow, with "public" ticked): the README's one-liner, exactly as a player
 # types it, against the newest real release on GitHub (or main, with public args -Dev / --dev). They need a release to

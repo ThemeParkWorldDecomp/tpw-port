@@ -337,7 +337,7 @@ WindowOutcome RunLauncherWindow(ImportBackend& backend, LaunchChoice& choice, st
                 outcome = WindowOutcome::Play;
                 running = false;
             } else if (ui.TakeQuit()) {
-                running = false;   // "Restart to update": Quit, and the update script takes over
+                running = false;   // the relaunch of "Update and Relaunch": Quit, and the update script takes over
             } else if (placement.maxFrames > 0 && drawn >= placement.maxFrames) {
                 running = false;   // --frames N: the window run ends by itself, exit 0 (Quit)
             }
