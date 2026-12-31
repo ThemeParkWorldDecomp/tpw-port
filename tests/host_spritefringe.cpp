@@ -244,7 +244,7 @@ int main() {
         {
             tpw::spritefringe::DrawState draw(0x556);
             Check(state.alpha && state.depth && state.write && state.alphaFunc == GL_GEQUAL &&
-                  Near(state.alphaRef, 1), "core alpha and depth state");
+                  Near(state.alphaRef, tpw::spritefringe::kCoreAlpha), "core alpha and depth state");
             Check(state.blend, "draw state preserves selected blending");
             Check(!draw.skip && !draw.secondPass, "cores draw without the fog's second pass");
         }
@@ -261,7 +261,7 @@ int main() {
             {
                 tpw::spritefringe::DrawState draw(0x80556);
                 Check(state.alpha && state.depth && !state.write && state.alphaFunc == 0x0201 &&
-                      Near(state.alphaRef, 1) && state.blend, "fringe alpha and depth state");
+                      Near(state.alphaRef, tpw::spritefringe::kCoreAlpha) && state.blend, "fringe alpha and depth state");
                 Check(!draw.skip && draw.secondPass, "fringes draw the fog's second pass");
             }
             Check(Same(state, selected), "fringe state restored to the selected mode's");

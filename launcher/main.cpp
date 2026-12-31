@@ -54,6 +54,7 @@
 #include "TPSettings.h"
 #include "TPAdvisor.h"
 #include "TPCamera.h"
+#include "PortOpaqueAlpha.h"
 #include "PortSpriteFringe.h"
 #include "PortGroundPad.h"
 #include "PortGlErrors.h"
@@ -2295,6 +2296,8 @@ int LauncherMain(int argc, char** argv) {
     gPortPlainKey = tpw::PlainKeyCharacter;
     // The world sprite passes preserve opaque depth and blend soft edges (PortSpriteFringe.h).
     tpw::spritefringe::enabled = true;
+    // The cut-out textures' alpha test on a card whose filtered alpha falls short of 1.0 (PortOpaqueAlpha.h).
+    tpw::opaquealpha::enabled = true;
 #ifdef TPW_PORT_FIX
     // tpw-port #125's switches for a driver the Mac's does not behave like, off unless set by hand.
     SetDriverSwitches();

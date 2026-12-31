@@ -79,6 +79,7 @@ set(TPW_PORT_ONLY_HEADERS
     include/PortGroundPad.h
     include/PortGroundPool.h
     include/PortLightningFlash.h
+    include/PortOpaqueAlpha.h
     include/PortSpriteFringe.h
     include/Ps1PickRotation.h
     include/Ps1SaveRepair.h
@@ -1534,6 +1535,24 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
     set_target_properties(tpw_host_far_limits PROPERTIES EXCLUDE_FROM_ALL ON)
   else()
     add_test(NAME far_limits COMMAND tpw_host_far_limits)
+  endif()
+  # The cut-out textures' alpha test on cards that calculate alpha differently (the port's fix opaquealpha): the real
+  # COpenGLDrawPrimitive::SetBlendingMode, OpenGL being the test's stand-in. Made in both builds; without the port's fixes it
+  # checks the original's test.
+  add_executable(tpw_host_opaque_alpha ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_opaque_alpha.cpp
+    ${TPW_DECOMP_DIR}/src/engine/DrawPrimitiveOpenGL.cpp)
+  target_include_directories(tpw_host_opaque_alpha PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  # the test's own switch for the fixed path, as proc_cap's
+  if(TPW_PORT_FIX)
+    target_compile_definitions(tpw_host_opaque_alpha PRIVATE TPW_TEST_PORT_FIX)
+  endif()
+  tpw_slice(TARGET tpw_host_opaque_alpha NAME opaque_alpha KEEP
+    __ZN20COpenGLDrawPrimitive15SetBlendingModeEi   # COpenGLDrawPrimitive::SetBlendingMode(int)
+    _gOpenGLBlendModes)
+  if(tpw_platform_tests_skipped)
+    set_target_properties(tpw_host_opaque_alpha PROPERTIES EXCLUDE_FROM_ALL ON)
+  else()
+    add_test(NAME opaque_alpha COMMAND tpw_host_opaque_alpha)
   endif()
   # Tall coaster supports whose ground footprint is outside the ride camera's view.
   add_executable(tpw_host_pylon_visibility ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_pylon_visibility.cpp

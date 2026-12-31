@@ -26,6 +26,8 @@
 #include "Wavelet.h"
 // TPW_PORT_FIX spritefringe PortSpriteFringe | Mac: no such header | Port: include/PortSpriteFringe.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "PortSpriteFringe.h"
+// TPW_PORT_FIX opaquealpha PortOpaqueAlpha | Mac: no such header | Port: include/PortOpaqueAlpha.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "PortOpaqueAlpha.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -227,7 +229,8 @@ int32_t COpenGLDrawPrimitive::SetBlendingMode(int32_t modeBits) {
     }
     if (((mode ^ current) & 0x200) != 0) {
         if ((mode & 0x200) == 0) glAlphaFunc(GL_GREATER, 0.0f);
-        else glAlphaFunc(GL_GEQUAL, 1.0f);
+        // TPW_PORT_FIX opaquealpha COpenGLDrawPrimitive::SetBlendingMode | Mac: a cut-out texture's alpha must be at least 1.0 | Port: at least 0.99 | Why: a card whose filtered alpha falls a little short of 1.0 left stripes out of the river banks
+        else glAlphaFunc(GL_GEQUAL, tpw::opaquealpha::Reference());
         current = (current & ~0x200u) | (mode & 0x200);
     }
     if (((mode ^ current) & 0x8000) != 0) {

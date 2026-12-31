@@ -1,6 +1,7 @@
 #pragma once
 
 // TPW_PORT_FIX spritefringe PortSpriteFringe | Mac: every nonzero sprite alpha writes depth, in texture-page order | Port: world sprites draw their opaque cores with depth writes, sorted at each page's farthest sprite, and their soft edges back to front across pages without depth writes, both among the park's other deferred primitives | Why: faint pixels in front of another person left square holes in that person; keep soft edges and depth testing against the park
+#include "PortOpaqueAlpha.h"
 #include "platform/opengl.h"
 #include <algorithm>
 #include <cmath>
@@ -11,7 +12,7 @@ namespace tpw::spritefringe {
 inline bool enabled = false;
 enum class Pass { Original, Core, Fringe };
 inline Pass pass = Pass::Original;
-constexpr float kCoreAlpha = 1.0f;
+constexpr float kCoreAlpha = opaquealpha::kOpaque;   // not 1.0: PortOpaqueAlpha.h
 constexpr uint32_t kCore = 0x10000000u, kFringe = 0x20000000u;
 
 // Core batches sort among the park's deferred primitives at their farthest sprite, so each core is
