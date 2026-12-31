@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.1 (not released yet)
+## 0.8.0 (not released yet)
 
 ### New Features
 
