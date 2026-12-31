@@ -25,6 +25,8 @@
 #include "MapWho.h"
 #include "MslWStringTree.h"
 #include "online.h"
+// TPW_PORT_FIX mods gModPatrolManager | Mac: no such header | Port: include/PatrolManager.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "PatrolManager.h"
 #include "platform/d3d_types.h"
 #include "ppc_math.h"
 #include "Ptr32.h"
@@ -177,6 +179,8 @@ void CUI2DMap::CreateMapPanel() {
     MacAt<int32_t>(self, 0x10) = gUIPointerX;
     MacAt<int32_t>(self, 0x14) = gUIPointerY;
     panel->CaptureKb(0);
+    // TPW_PORT_FIX mods CUI2DMap::CreateMapPanel | Mac: the map panel has the script's windows only | Port: TPW_MOD_HOOK patrol_manager (gModPatrolManager, include/PatrolManager.h, off by default) adds the "Patrol manager" button and, once pressed, its list of staff and zones (src/game/ui/PatrolManager.cpp) | Why: tpw-mods patrol-manager, contributed by CornyDonkeh
+    if (gModPatrolManager) PatrolManagerOpen(panel);
 
     InterfaceWindow* title = panel->GetWindow(0x991);
     InterfaceDrawObject* sprite = mappanel_callee::NewTextSprite();
@@ -298,6 +302,11 @@ int32_t CUI2DMap::MapCallback(InterfaceWindow* window, int32_t message, int32_t 
     CUI2DMap* self = this;
     auto goDefault = [&]() { return window->CallDefaultWindowHandler(message, a, b); };
     auto move = [&](int32_t direction, float amount) { self->MoveCentre(static_cast<EUI2DMapMoveDirection>(direction), amount); };
+    // TPW_PORT_FIX mods CUI2DMap::MapCallback | Mac: the map's keys and buttons are its own | Port: TPW_MOD_HOOK patrol_manager (gModPatrolManager, off by default): the "Patrol manager" button opens the list, and while it is open Tab, A and N are its keys and Esc first cancels a zone being drawn; the list goes with the panel (message 0x14) | Why: tpw-mods patrol-manager, contributed by CornyDonkeh
+    if (gModPatrolManager) {
+        if (PatrolManagerPanel(window, message, a, b)) return 0;
+        if (message == 0x14) PatrolManagerClose(window);
+    }
 
     switch (message) {
     case 0x10001:
@@ -479,6 +488,8 @@ void CUI2DMap::MapAreaCallback(InterfaceWindow* window, int32_t message, int32_t
 
 int32_t CUI2DMap::MapAreaCallbackResult(InterfaceWindow* window, int32_t message, int32_t a, int32_t b) {
     CUI2DMap* map = this;
+    // TPW_PORT_FIX mods CUI2DMap::MapAreaCallbackResult | Mac: the pointer finds staff and visitors on the map, and a click goes to them | Port: TPW_MOD_HOOK patrol_manager (gModPatrolManager, off by default): while its list is open the pointer draws and selects patrol zones instead | Why: tpw-mods patrol-manager, contributed by CornyDonkeh
+    if (gModPatrolManager && PatrolManagerMap(map, window, message, a, b, MapPixels())) return 0;
     if (message == 0x10003 || message == 0x10001) {
         Field<int32_t>(map, 0x10) = static_cast<int32_t>(static_cast<uint32_t>(a) >> 16);
         Field<int32_t>(map, 0x14) = static_cast<int32_t>(static_cast<uint32_t>(a) & 0xffff);
@@ -983,6 +994,9 @@ void CUI2DMap::UpdateAllDrawRelated() {
     }
 
     if ((Word(map, 0x18) & 0x10) != 0) DrawCoasterTracks();
+    // TPW_PORT_FIX mods CUI2DMap::UpdateAllDrawRelated | Mac: a frame round the patrol area of each member of staff shown on the map | Port: TPW_MOD_HOOK patrol_manager (gModPatrolManager, off by default): while its list is open its numbered zones are drawn instead of the frames | Why: tpw-mods patrol-manager, contributed by CornyDonkeh
+    const bool patrolZones = gModPatrolManager && PatrolManagerShown();
+    if (patrolZones) PatrolManagerDraw(this, draw);
 
     flags = 0xc;
     SpriteList_2* list = nullptr;
@@ -993,6 +1007,8 @@ void CUI2DMap::UpdateAllDrawRelated() {
         node = node->mNext;
         sprite->UpdateVisibilityAndColour(SWord(map, 0x18), SWord(map, 0x1c), SWord(map, 0x20));
         if (sprite->mKind != 2) continue;
+        // TPW_PORT_FIX mods CUI2DMap::UpdateAllDrawRelated | Mac: a frame round the patrol area of each member of staff shown on the map | Port: TPW_MOD_HOOK patrol_manager (gModPatrolManager, off by default): no frames while its zones are drawn (above) | Why: tpw-mods patrol-manager, contributed by CornyDonkeh
+        if (patrolZones) continue;
         const int32_t mode = sprite->mMode;
         const bool show = (mode == 1 && (Word(map, 0x18) & static_cast<uint32_t>(sprite->mMatch)) != 0) ||
                           (mode == 2 && SWord(map, 0x1c) == sprite->mMatch) || (mode == 3 && SWord(map, 0x20) == sprite->mMatch);

@@ -5,6 +5,7 @@
 #include "CheatMenu.h"
 #include "EntertainerSecondActs.h"
 #include "GuestInspector.h"
+#include "PatrolManager.h"
 #include "Ps1PickRotation.h"
 #include "Ps1SaveRepair.h"
 #include "Ps2Characters.h"
@@ -37,6 +38,7 @@ void Apply(const Hooks& hooks) {
     gModAdmissionGuide = hooks.admissionGuide;
     gModGuestInspector = hooks.guestInspector;
     gModCheatMenu = hooks.cheatMenu;
+    gModPatrolManager = hooks.patrolManager;
 }
 
 }  // namespace tpw::mods

@@ -9,6 +9,7 @@
 - New mod: Admission price guide. The ticket price screen shows which prices your visitors find cheap, fair or too high. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 - New mod: Pinned visitor inspector. Hold Ctrl and click a visitor to follow them, with their cash, happiness and needs on the screen. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 - New mod: Cheat menu (F10). The game's own cheats as buttons, in one menu that F10 opens. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- New mod: Patrol manager. Draw numbered patrol zones on the park map, and send as many staff as you like to each. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 
 ### Bug Fixes
 

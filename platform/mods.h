@@ -42,6 +42,7 @@ struct Hooks {
     bool admissionGuide = false;      // admission_guide: the park gate's ticket panel shows what visitors think of each ticket price (include/AdmissionGuide.h)
     bool guestInspector = false;      // guest_inspector: a click on a visitor with Control held pins the visitor's figures to the right side of the screen (include/GuestInspector.h)
     bool cheatMenu = false;           // cheat_menu: F10 opens a panel for the game's cheats, with a button for each that does something (include/CheatMenu.h)
+    bool patrolManager = false;       // patrol_manager: a list of the staff and their numbered patrol zones on the park map (include/PatrolManager.h)
 };
 
 // A compiled-in mod, as its mod.json describes it.
@@ -79,8 +80,9 @@ inline std::string Key(const Mod& mod) { return "mod." + mod.id; }
 // include/Ps1PickRotation.h's gModPs1PickRotation and
 // include/TpiWorlds.h's gModTpiWorlds and gModTpiIslands, include/EntertainerSecondActs.h's gModEntertainerSecondActs,
 // include/StaffHiring.h's gModUnlimitedStaff, include/QuickFireStaff.h's gModQuickFireStaff,
-// include/AdmissionGuide.h's gModAdmissionGuide, include/GuestInspector.h's gModGuestInspector and
-// include/CheatMenu.h's gModCheatMenu). Before the game starts, once; never called, the game's hooks stay off.
+// include/AdmissionGuide.h's gModAdmissionGuide, include/GuestInspector.h's gModGuestInspector,
+// include/CheatMenu.h's gModCheatMenu and
+// include/PatrolManager.h's gModPatrolManager). Before the game starts, once; never called, the game's hooks stay off.
 void Apply(const Hooks& hooks);
 
 }  // namespace tpw::mods

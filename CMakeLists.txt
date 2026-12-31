@@ -77,6 +77,7 @@ set(TPW_PORT_ONLY_HEADERS
     include/FlyZone.h
     include/GuestInspector.h
     include/HoardingExtents.h
+    include/PatrolManager.h
     include/PortFarDepth.h
     include/PortFreeCamera.h
     include/PortGlErrors.h
