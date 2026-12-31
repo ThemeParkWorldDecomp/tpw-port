@@ -653,7 +653,7 @@ int32_t CRenderList::RenderByTexture() {
                 // Quirk: a face set with nothing to draw ends the whole list, successfully.
                 if (primitive == nullptr) return 1;
             }
-            // TPW_PORT_FIX farlimits CRenderList::RenderByTexture | Mac: every face set of a page with the same blending mode goes into one primitive, whose pool holds 32768 vertices | Port: a new primitive is started before one passes kPrimitiveVertices | Why: the port's pools hold 262144 (v5L47), but a face names its vertices with 16 bits: past 65536 the numbers start again at 0 and the faces are drawn between the wrong vertices; some hundreds of copies of one object in view are enough
+            // TPW_PORT_FIX farlimits CRenderList::RenderByTexture | Mac: every face set of a page with the same blending mode goes into one primitive, whose pool holds 32768 vertices | Port: a new primitive is started before one passes kPrimitiveVertices | Why: the port's pools hold 1048576 (kPoolScale), but a face names its vertices with 16 bits: past 65536 the numbers start again at 0 and the faces are drawn between the wrong vertices; some hundreds of copies of one object in view are enough
             if (primitive->mVertexCount != 0 &&
                 primitive->mVertexCount + FaceSetVertices(entry, face->mFaceSet) > kPrimitiveVertices) {
                 if (gei_DrawPrimitive->ExecuteCurrentPrimitive(-1.0f) == 0) return 0;

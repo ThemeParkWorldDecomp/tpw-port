@@ -10,7 +10,9 @@
 //   - 6000 nodes of 4 vertices: every node kept (the original refuses the 4097th);
 //   - 1500 face sets of 100 vertices on one page: every face set drawn once and no primitive with more vertices
 //     than a face's 16-bit numbers reach;
-//   - 6000 nodes of 12 face sets, 72000 in all: the face sets past the work array are left out, nothing is written past it.
+//   - 6000 nodes of 12 face sets, 72000 in all: the face sets past the work array are left out, nothing is written past it;
+//   - four times the primitives, vertices and indices of a park of 292 rides, shops and features seen whole: all find room in
+//     the render memory's pools (the original's hold about a fifth of that park once).
 // The program runs the real CRenderList::AddEntry and RenderByTexture and the real CRenderMemory; the primitives, the math
 // unit and the texture pages are stand-ins. Made in both builds: without the port's fixes it checks that the original's limits
 // are the ones above. Exits nonzero on a failure.
@@ -209,6 +211,31 @@ int32_t LargestPrimitive() {
     return largest;
 }
 
+// What a primitive of the measured park brings: 4638 of them took 4.10 MB of vertices and 325698 bytes of indices (Lost
+// Kingdom, 292 rides, shops and features, Zoom out further 800, Cloud shadows on).
+constexpr int32_t kParkPrimitives = 4638;
+constexpr int32_t kPrimitiveVertexBytes = 28 * 0x20;
+constexpr int32_t kPrimitiveIndices = 36;
+
+// Fills the static pool with `primitives` of them as the draw primitive does, one record each, and answers how many found
+// room by the rule of SRenderListEntry::CalcRenderEntry (nothing past the pool's two ends).
+int32_t FillPool(CRenderMemory& memory, int32_t primitives) {
+    memory.Reset(3);
+    int32_t fitted = 0;
+    for (int32_t i = 0; i < primitives; ++i) {
+        SRenderLoadInfo* record = memory.LoadInfo(CRenderMemory::kStatic);
+        uint8_t* vertexEnd = record->mData + kPrimitiveVertexBytes;
+        uint16_t* indexEnd = reinterpret_cast<uint16_t*>(record->mIndexData) + kPrimitiveIndices;
+        if (vertexEnd > memory.GetVertexEndPosition() || indexEnd > memory.GetIndexEndPosition()) continue;
+        std::memset(record->mData, 0x5a, kPrimitiveVertexBytes);
+        std::memset(record->mIndexData, 0x5a, kPrimitiveIndices * sizeof(uint16_t));
+        memory.SaveInfo(reinterpret_cast<char*>(vertexEnd), indexEnd);
+        ++fitted;
+    }
+    memory.Reset(3);
+    return fitted;
+}
+
 }  // namespace
 
 int main() {
@@ -265,6 +292,14 @@ int main() {
     Check(static_cast<int32_t>(gPlaced.size()) == kMaxRenderFaces, "72000 face sets: the work array's are drawn",
           static_cast<long>(gPlaced.size()));
     Check(LargestPrimitive() <= 0xc000, "72000 face sets: 16 bits name every vertex", LargestPrimitive());
+#endif
+
+    // The pools the face sets are drawn from.
+    const int32_t fitted = FillPool(memory, 4 * kParkPrimitives);
+#ifdef TPW_TEST_PORT_FIX
+    Check(fitted == 4 * kParkPrimitives, "four times the measured park: every primitive finds room in the pool", fitted);
+#else
+    Check(fitted == 0x10000 / (kPrimitiveIndices * 2), "four times the measured park: the original's 64 KB of indices", fitted);
 #endif
 
     Check(gAsserts == 0, "no assertion", gAsserts);

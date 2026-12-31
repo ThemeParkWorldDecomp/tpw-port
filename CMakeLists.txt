@@ -1529,6 +1529,10 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
     __ZN13CRenderMemory5CloseEv   # CRenderMemory::Close()
     __ZN13CRenderMemory5ResetEi   # CRenderMemory::Reset(int)
     __ZN13CRenderMemory18GetVertexBufferPtrEi   # CRenderMemory::GetVertexBufferPtr(int)
+    __ZN13CRenderMemory8LoadInfoEi   # CRenderMemory::LoadInfo(int)
+    __ZN13CRenderMemory8SaveInfoEPcPt   # CRenderMemory::SaveInfo(char*, unsigned short*)
+    __ZN13CRenderMemory20GetVertexEndPositionEv   # CRenderMemory::GetVertexEndPosition()
+    __ZN13CRenderMemory19GetIndexEndPositionEv   # CRenderMemory::GetIndexEndPosition()
     _gRenderFaces
     _gRenderGroups)
   if(tpw_platform_tests_skipped)
