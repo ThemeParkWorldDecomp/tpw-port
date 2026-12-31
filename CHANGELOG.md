@@ -1,22 +1,22 @@
 # Changelog
 
-## 0.8.0 (not released yet)
+## 0.8.0 (2026-12-31)
 
 ### New Features
 
-- New mod: Unlimited staff. Hire as many staff as you like, with no limit per job. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- New mod: Unlimited staff. Hire as many staff as you like, with no limit per job. Not in online parks. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 - New mod: Quick-fire staff. Fire a worker with one click in the All Staff list. The game does not ask if you are sure. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 - New mod: Admission price guide. The ticket price screen shows which prices your visitors find cheap, fair or too high. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 - New mod: Pinned visitor inspector. Hold Ctrl and click a visitor to follow them, with their cash, happiness and needs on the screen. Off until you turn it on in Mods (Thanks @CornyDonkeh)
-- New mod: Cheat menu (F10). The game's own cheats as buttons, in one menu that F10 opens. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- New mod: Cheat menu (F10). The game's own cheats as buttons, in one menu that F10 opens. Not in online parks. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 - New mod: Patrol manager. Draw numbered patrol zones on the park map, and send as many staff as you like to each. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 
 ### Bug Fixes
 
-- With Zoom out further or Free camera on, scenery, rides and ground in a very large park no longer vanish or blink when seen from far away: one view now has room for more than twice what a park of 292 rides, shops and features needs
-- With Cloud shadows on, the shadows no longer jump between behind and in front of the water and other see-through things as the camera zooms out or moves over a wide view
-- River banks and other cut-out textures no longer have stripes missing on some old graphics cards, with the background's light blue showing through
-- With Zoom out further or Free camera on, visitors' shadows no longer blink when the camera is far out, and with Cloud shadows on, light streaks and patches no longer flash over the ground as the camera moves
+- Fixed visitors' shadows blinking on the ground when the camera is far out, with Zoom out further or Free camera on. With Cloud shadows on, light streaks and patches also no longer flash over the ground as the camera moves
+- Fixed scenery, rides and ground of a very large park (about 300 rides, shops and features) vanishing or blinking when seen from far away, with Zoom out further or Free camera on
+- Fixed cloud shadows jumping between behind and in front of the water and other see-through things as the camera zooms out or moves over a wide view, with Cloud shadows on
+- Fixed river banks and some other textures missing stripes on some old graphics cards, with the background's light blue showing through (Thanks RetroGamer02 on Discord)
 
 ## 0.7.0 (2026-12-26)
 
