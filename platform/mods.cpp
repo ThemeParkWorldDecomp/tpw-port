@@ -2,6 +2,7 @@
 #include "mods.h"
 
 #include "AdmissionGuide.h"
+#include "CheatMenu.h"
 #include "EntertainerSecondActs.h"
 #include "GuestInspector.h"
 #include "Ps1PickRotation.h"
@@ -35,6 +36,7 @@ void Apply(const Hooks& hooks) {
     gModQuickFireStaff = hooks.quickFireStaff;
     gModAdmissionGuide = hooks.admissionGuide;
     gModGuestInspector = hooks.guestInspector;
+    gModCheatMenu = hooks.cheatMenu;
 }
 
 }  // namespace tpw::mods

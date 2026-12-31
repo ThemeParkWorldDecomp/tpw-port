@@ -19,6 +19,8 @@
 #include "GameSys.h"
 // TPW_PORT_FIX mods gModGuestInspector | Mac: no such header | Port: include/GuestInspector.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "GuestInspector.h"
+// TPW_PORT_FIX mods gModCheatMenu | Mac: no such header | Port: include/CheatMenu.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "CheatMenu.h"
 #include "HLSprite.h"
 #include "InGame.h"
 #include "InterfaceFont.h"
@@ -1364,6 +1366,8 @@ void LeaveFirstPerson(InterfaceWindow* window) {
 
 // 0x10183c84, 2408 bytes.
 int32_t Engine_GameWinMsg(InterfaceWindow* window, int32_t message, int32_t a, int32_t b) {
+    // TPW_PORT_FIX mods Engine_GameWinMsg | Mac: every key and button goes to the game window | Port: TPW_MOD_HOOK cheat_menu (off unless a mod is on): with gModCheatMenu set, F10 opens the menu of the game's cheats, and while a cheat waits for its place in the park a click, a right click and Escape are the menu's (include/CheatMenu.h) | Why: tpw-mods cheat-menu, contributed by CornyDonkeh
+    if (gModCheatMenu && CheatMenuInput(message, a, b)) return 0;
     if (gGameWinRightDownGuard == 0) {
         gGameWinRightDown = 0;
         gGameWinRightDownGuard = 1;
@@ -1532,6 +1536,8 @@ int32_t UIMain_DefaultPanelMsg(InterfaceWindow* window, int32_t message, int32_t
     const int16_t modifiers = static_cast<int16_t>((static_cast<uint32_t>(b) >> 16) & 0xff);
     // TPW_PORT_FIX wasd-camera UIMain_DefaultPanelMsg | Mac: W, A, S and D go to the shortcuts table (A All items, S All staff) | Port: with the launcher's "W A S D move the camera" on, the plain four do nothing in a panel, as the arrows do nothing there, and let go of a camera key one still holds (PortWasdNothing) | Why: the four letters are the camera's while the setting is on
     if ((message == kMsgKeyDown || message == kMsgKeyUp) && PortWasdNothing(a, modifiers)) return 0;
+    // TPW_PORT_FIX mods UIMain_DefaultPanelMsg | Mac: F10 does nothing in a panel | Port: TPW_MOD_HOOK cheat_menu (off unless a mod is on): with gModCheatMenu set, F10 puts the menu of the game's cheats in the panel's place, and closes the menu when it is the panel (include/CheatMenu.h) | Why: tpw-mods cheat-menu, contributed by CornyDonkeh
+    if (gModCheatMenu && (message == kMsgKeyDown || message == kMsgKeyUp) && CheatMenuInput(message, a, b)) return 0;
     if (message == kMsgKeyDown) {
         gKeyTableShortcuts->KeyDown(static_cast<int16_t>(a), modifiers);
         return 0;

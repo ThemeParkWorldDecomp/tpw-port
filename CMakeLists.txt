@@ -72,6 +72,7 @@ file(GLOB_RECURSE TPW_OVERRIDE_HEADERS CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURREN
 set(TPW_PORT_ONLY_HEADERS
     include/AdmissionGuide.h
     include/CellIdLookup.h
+    include/CheatMenu.h
     include/EntertainerSecondActs.h
     include/FlyZone.h
     include/GuestInspector.h
