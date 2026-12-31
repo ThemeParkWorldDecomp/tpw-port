@@ -74,6 +74,7 @@ set(TPW_PORT_ONLY_HEADERS
     include/CellIdLookup.h
     include/EntertainerSecondActs.h
     include/FlyZone.h
+    include/GuestInspector.h
     include/HoardingExtents.h
     include/PortFarDepth.h
     include/PortFreeCamera.h

@@ -17,6 +17,8 @@
 #include "FS_UserInfo.h"
 #include "Game.h"
 #include "GameSys.h"
+// TPW_PORT_FIX mods gModGuestInspector | Mac: no such header | Port: include/GuestInspector.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "GuestInspector.h"
 #include "HLSprite.h"
 #include "InGame.h"
 #include "InterfaceFont.h"
@@ -934,7 +936,10 @@ void ContextMouse(int32_t context) {
     void* const pointed = gIntrface.mPointedStaffOrGuest;
     int16_t cursor = 0;
     bool done = false;
-    const bool staffCase = (staff == 2 && keys == 0) || (keys == 3 && staff == 0);
+    // TPW_PORT_FIX mods ContextMouse | Mac: a visitor under the pointer is seen with Shift alone held, or with the visitor locator open and no key held | Port: TPW_MOD_HOOK guest_inspector (gModGuestInspector): with Control held too, Shift or not, so that ContextMouseClick, which Engine_GameWinMsg calls next, gives the click to the mod; with no visitor under the pointer Control stays the original's | Why: tpw-mods guest-inspector, contributed by CornyDonkeh
+    const bool pinCase = gModGuestInspector && (bits & 0x1000) != 0 && pointed != nullptr && ByteAt(pointed, 2) == 1 &&
+                         static_cast<const CThing*>(pointed)->mDead == 0;
+    const bool staffCase = pinCase || (staff == 2 && keys == 0) || (keys == 3 && staff == 0);
 
     if (staffCase) {
         if (pointed != nullptr && ByteAt(pointed, 2) == 1) {
@@ -1248,6 +1253,8 @@ int32_t ContextMouseClick() {
         }
         case 7: {
             CThing* peep = UI_GetSelectedPeep();
+            // TPW_PORT_FIX mods ContextMouseClick | Mac: a click on a visitor whom ContextMouse saw opens the visitor's panel | Port: TPW_MOD_HOOK guest_inspector (gModGuestInspector): with Control held the click pins the visitor's figures to the right side of the screen, or closes them (GuestInspectorClick, src/game/ui/GuestInspector.cpp) | Why: tpw-mods guest-inspector, contributed by CornyDonkeh
+            if (gModGuestInspector && GuestInspectorClick(peep)) return 1;
             if (peep != nullptr) gVisitorStatusPanel.Show(peep);
             return 1;
         }

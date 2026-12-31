@@ -46,6 +46,7 @@
 #include "TbIRLE4bitFont.h"
 #include "UI_Base.h"
 #include "fit.h"
+#include "guest_panel.h"
 #ifdef __linux__
 #include "host_linux.h"
 #endif
@@ -4648,6 +4649,47 @@ static void TestMachineClock() {
     CHECK(UTimer::GetAbsolute() >= now);
 }
 
+#ifdef TPW_PORT_FIX
+// ---- The guest-inspector mod's panel (platform/guest_panel.cpp) ----------------------------
+void TestGuestPanel() {
+    // The longest lines the game's part makes, one no face can fit, and the last row.
+    std::vector<std::string> lines(13, "Happiness (higher is better): 100/100");
+    lines[0] = "FOLLOWING VISITOR #4294967295";
+    lines[2] = std::string(90, 'W');
+    for (const float scale : {0.75f, 1.0f, 1.40625f, 2.8125f}) {
+        const std::vector<uint8_t> panel = tpw::PaintGuestPanel(lines, scale), empty = tpw::PaintGuestPanel({}, scale);
+        const auto wide = static_cast<size_t>(std::lround(310 * scale)), high = static_cast<size_t>(std::lround(286 * scale));
+        CHECK(panel.size() == wide * high * 4 && empty.size() == panel.size());
+        size_t inked = 0, outside = 0, lastRow = 0;
+        const auto margin = static_cast<size_t>(10 * scale);
+        for (size_t i = 0; i < wide * high; ++i) {
+            CHECK(panel[i * 4 + 3] >= 240);
+            if (std::memcmp(&panel[i * 4], &empty[i * 4], 4) == 0) continue;
+            const size_t x = i % wide, y = i / wide;
+            ++inked;
+            lastRow = std::max(lastRow, y);
+            outside += x < margin || x >= wide - margin || y < static_cast<size_t>(3 * scale);
+        }
+        std::printf("guest panel at %.2f: %zu x %zu, %zu inked pixels, %zu outside the margins, the last on row %zu\n",
+                    static_cast<double>(scale), wide, high, inked, outside, lastRow);
+        CHECK(outside == 0 && lastRow + 1 < high);
+        // A machine may have no face at all; then the panel stays a plate. With one there is no room for an empty line below the last.
+        if (tpw::gdi_text::Font::Create({}) != nullptr) CHECK(inked > 1000 && static_cast<double>(high - 1 - lastRow) < 14 * static_cast<double>(scale));
+    }
+    // Clear of the interface's own things at the right, in its 2048 x 1536 units: the golden tickets and keys above (they
+    // end at 278), and below the adviser (from about 1026) and first person's exit button (from 1404).
+    for (const auto& [wide, high] : {std::pair{640, 480}, {800, 600}, {1024, 768}, {2048, 1536}, {2880, 2160}, {1280, 720}, {1920, 1080}, {3840, 2160}}) {
+        const tpw::GuestPanelPlace place = tpw::PlaceGuestPanel(wide, high);
+        const double unit = high / 1536.0;
+        std::printf("guest panel on %d x %d: from %d,%d, %d x %d\n", wide, high, place.left, place.top, place.wide, place.high);
+        CHECK(place.top >= 278 * unit && place.top + place.high <= 1026 * unit);
+        CHECK(place.left >= wide / 2 && place.left + place.wide < wide);
+        const std::vector<uint8_t> panel = tpw::PaintGuestPanel(lines, place.scale);
+        CHECK(panel.size() == static_cast<size_t>(place.wide) * static_cast<size_t>(place.high) * 4);
+    }
+}
+#endif
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--fixed-clock") == 0) {
         TestFixedClock();
@@ -4711,6 +4753,7 @@ int main(int argc, char** argv) {
     TestFitFullScreen();
     TestBackBufferPicture();
 #ifdef TPW_PORT_FIX
+    TestGuestPanel();
     TestUPixels24RGB();
     TestWideScreen();
     TestWidePick();

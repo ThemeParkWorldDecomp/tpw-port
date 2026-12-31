@@ -3,6 +3,7 @@
 
 #include "AdmissionGuide.h"
 #include "EntertainerSecondActs.h"
+#include "GuestInspector.h"
 #include "Ps1PickRotation.h"
 #include "Ps1SaveRepair.h"
 #include "Ps2Characters.h"
@@ -33,6 +34,7 @@ void Apply(const Hooks& hooks) {
     gModUnlimitedStaff = hooks.unlimitedStaff;
     gModQuickFireStaff = hooks.quickFireStaff;
     gModAdmissionGuide = hooks.admissionGuide;
+    gModGuestInspector = hooks.guestInspector;
 }
 
 }  // namespace tpw::mods

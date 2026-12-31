@@ -7,7 +7,7 @@ set(TPW_MODS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tpw-mods CACHE PATH "The tpw-mod
 # Without its "..": ninja would take <tree>/../tpw-mods/mods.cmake and the path include() gives it for two files that are one.
 get_filename_component(TPW_MODS_DIR "${TPW_MODS_DIR}" ABSOLUTE)
 # The hooks a mod.json may name (its "hooks"), each a TPW_MOD_HOOK comment in the game's code and a field of mods.h's Hooks.
-set(TPW_MOD_HOOKS strike_gate strike_messages staff_bridge_wander land_rough_edges land_fair_price land_thin_strips land_unbought ps1_badge ps1_ground ps1_save_repair ps1_pick_rotation tpi_worlds tpi_islands entertainer_second_acts ps2_characters unlimited_staff quick_fire_staff admission_guide)
+set(TPW_MOD_HOOKS strike_gate strike_messages staff_bridge_wander land_rough_edges land_fair_price land_thin_strips land_unbought ps1_badge ps1_ground ps1_save_repair ps1_pick_rotation tpi_worlds tpi_islands entertainer_second_acts ps2_characters unlimited_staff quick_fire_staff admission_guide guest_inspector)
 # The categories a mod.json may name (its "category"), in the order the launcher's Mods box shows their groups. A mod
 # without one is in Gameplay. The launcher spells them too (launcher/ui/launcher_ui.cpp, LauncherUi::ModCategories).
 set(TPW_MOD_CATEGORIES "Bonus Content" "Gameplay")
@@ -218,6 +218,11 @@ function(tpw_add_mod_test folder)
   endforeach()
   add_executable(${target} ${sources} ${mod_sources} ${CMAKE_CURRENT_SOURCE_DIR}/platform/mods.cpp)
   target_include_directories(${target} PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  if(WIN32)
+    # Some GAME files (ui_main.cpp) include dlfcn.h, which MinGW has no copy of: platform/win's, as the game library gets
+    # it (the slicer indexes the file with this target's own include folders).
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/platform/win)
+  endif()
   target_compile_options(${target} PRIVATE -Wno-invalid-offsetof)   # the game's headers check their layouts with offsetof
   if(arg_GAME)
     set(game)

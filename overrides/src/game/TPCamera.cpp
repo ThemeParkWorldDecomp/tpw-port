@@ -8,6 +8,8 @@
 #include "Debug.h"
 #include "ESP_sprites.h"
 #include "FS_Online.h"
+// TPW_PORT_FIX mods gModGuestInspector | Mac: no such header | Port: include/GuestInspector.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "GuestInspector.h"
 #include "helpers/BumperRideHelpers.h"
 #include "InterfaceWindow.h"
 #include "keyboard.h"
@@ -1170,6 +1172,8 @@ void HandleCamera() {
         if (gPortFreeCamera) PortFreeLowViewFrame(false);
         return;
     }
+    // TPW_PORT_FIX mods HandleCamera | Mac: (none) | Port: TPW_MOD_HOOK guest_inspector (gModGuestInspector): the camera looks at the pinned visitor every frame (FollowPinnedGuest, src/game/ui/GuestInspector.cpp) | Why: tpw-mods guest-inspector, contributed by CornyDonkeh
+    if (gModGuestInspector) FollowPinnedGuest();
 
     const uint32_t now = static_cast<uint32_t>(gClock.ReadFixed());
     bool firstFrame = false;

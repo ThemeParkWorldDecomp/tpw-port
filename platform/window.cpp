@@ -34,6 +34,7 @@
 
 #include "fit.h"
 #include "gfx.h"
+#include "guest_panel.h"
 #include "handoff.h"
 #include "platform.h"
 #include "platform/indirectx.h"
@@ -349,6 +350,9 @@ static void HoldToFrameLimit() {
 void SwapBuffers() {
     if (!gWindowMade || !gfx::Created()) return;
     gfx::BeginPresent();
+#ifdef TPW_PORT_FIX
+    DrawGuestPanel();
+#endif
     DrawCursorOverlay();
     if (!config().dumpFramesDir.empty()) DumpFrame();
     int pixelsWide = 0, pixelsHigh = 0;
