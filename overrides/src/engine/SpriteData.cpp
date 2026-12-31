@@ -2,6 +2,8 @@
 
 #include "m3d2.h"
 #include "MapWho.h"
+// TPW_PORT_FIX fardepth PortFarDepth | Mac: no such header | Port: include/PortFarDepth.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "PortFarDepth.h"
 // TPW_PORT_FIX spritefringe PortSpriteFringe | Mac: no such header | Port: include/PortSpriteFringe.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "PortSpriteFringe.h"
 #include "platform/msl.h"
@@ -1115,6 +1117,8 @@ int32_t SSpriteGameData::CalcRegular(SSpriteDrawParameters* params) {
                 vertices[2].z = pushed;
                 vertices[1].z = pushed;
                 vertices[0].z = pushed;
+                // TPW_PORT_FIX fardepth SSpriteGameData::CalcRegular | Mac: projection type 0 | Port: with Zoom out further, Free camera or Draw distance on, tpw::fardepth::kMovedNearer, which CMatrixPowerPC::Project takes as 0 | Why: a sprite moved nearer keeps the depth its moved z gives it, where the fix works a far depth out from w
+                if (tpw::fardepth::FarViews()) params->mF28 = tpw::fardepth::kMovedNearer;
             }
         }
     }

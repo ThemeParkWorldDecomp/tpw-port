@@ -74,6 +74,7 @@ set(TPW_PORT_ONLY_HEADERS
     include/EntertainerSecondActs.h
     include/FlyZone.h
     include/HoardingExtents.h
+    include/PortFarDepth.h
     include/PortFreeCamera.h
     include/PortGlErrors.h
     include/PortGroundPad.h
@@ -1557,6 +1558,55 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
     set_target_properties(tpw_host_opaque_alpha PROPERTIES EXCLUDE_FROM_ALL ON)
   else()
     add_test(NAME opaque_alpha COMMAND tpw_host_opaque_alpha)
+  endif()
+  # The shadows on the ground at the port's farther zooms (the port's fix fardepth): the engine's own projection, transform and
+  # depth curve. Made in both builds; without the port's fixes it shows the original's depths and their fault at zoom 800.
+  add_executable(tpw_host_far_depth ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_far_depth.cpp
+    ${TPW_DECOMP_DIR}/src/engine/MatrixPowerPC.cpp ${TPW_DECOMP_DIR}/src/engine/tb_matrix.cpp
+    ${TPW_DECOMP_DIR}/src/engine/tb_resource_display.cpp)
+  target_include_directories(tpw_host_far_depth PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  # the test's own switch for the fixed path, as proc_cap's
+  if(TPW_PORT_FIX)
+    target_compile_definitions(tpw_host_far_depth PRIVATE TPW_TEST_PORT_FIX)
+  endif()
+  tpw_slice(TARGET tpw_host_far_depth NAME far_depth KEEP
+    __ZN14CMatrixPowerPC10MultMatrixEPKfS1_Pf   # CMatrixPowerPC::MultMatrix(float const*, float const*, float*)
+    __ZN14CMatrixPowerPC11TransformUVEP16STMCoordinateSetP6sUVSetiii   # CMatrixPowerPC::TransformUV(STMCoordinateSet*, sUVSet*, int, int, int)
+    __ZN14CMatrixPowerPC5LightEP11SFVF_TLCTEXP9tag_sNodeP8sFaceSeti   # CMatrixPowerPC::Light(SFVF_TLCTEX*, tag_sNode*, sFaceSet*, int)
+    __ZN14CMatrixPowerPC7ProjectEPviii   # CMatrixPowerPC::Project(void*, int, int, int)
+    __ZN14CMatrixPowerPC9TransformEP7sMatrixPvP14sVertexPosnSetiii   # CMatrixPowerPC::Transform(sMatrix*, void*, sVertexPosnSet*, int, int, int)
+    __ZN14CMatrixPowerPC9TransformEP7sMatrixPvS2_iiii   # CMatrixPowerPC::Transform(sMatrix*, void*, void*, int, int, int, int)
+    __ZN14CMatrixPowerPCD1Ev   # CMatrixPowerPC::~CMatrixPowerPC()
+    __ZN14CTransformBaseD1Ev   # CTransformBase::~CTransformBase()
+    __Z11Matrix_Initv   # Matrix_Init()
+    __Z12Matrix_Closev   # Matrix_Close()
+    __Z18PreprocessMatricesv   # PreprocessMatrices()
+    __ZN7CMatrix7InverseEv   # CMatrix::Inverse()
+    __ZN7CMatrix10ProjectionEfff   # CMatrix::Projection(float, float, float)
+    __ZN7CMatrix16AdjustProjectionEf   # CMatrix::AdjustProjection(float)
+    __Z6ludcmpR7sMatrixPiPf   # ludcmp(sMatrix&, int*, float*)
+    __Z6lubksbR7sMatrixPiPf   # lubksb(sMatrix&, int*, float*)
+    __ZN8CDisplay6ZSetupEfff   # CDisplay::ZSetup(float, float, float)
+    _gProjectionFOV
+    _gProjectionFar
+    _gProjectionNear
+    _gScreenMatrix
+    _gViewAngle
+    _gViewDir2D
+    _gViewDir2DPtr
+    _gei_FinalMatrix
+    _gei_InternalFinalMatrix
+    _gei_InternalInvViewMatrix
+    _gei_InternalViewMatrix
+    _gei_InvViewMatrix
+    _gei_LightMatrix
+    _gei_MathUnit
+    _gei_ProjectionMatrix
+    _gei_ViewMatrix)
+  if(tpw_platform_tests_skipped)
+    set_target_properties(tpw_host_far_depth PROPERTIES EXCLUDE_FROM_ALL ON)
+  else()
+    add_test(NAME far_depth COMMAND tpw_host_far_depth)
   endif()
   # Tall coaster supports whose ground footprint is outside the ride camera's view.
   add_executable(tpw_host_pylon_visibility ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_pylon_visibility.cpp

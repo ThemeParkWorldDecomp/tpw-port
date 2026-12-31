@@ -7,6 +7,7 @@
 - With Zoom out further or Free camera on, scenery, rides and ground in a very large park no longer vanish or blink when seen from far away: one view now has room for more than twice what a park of 292 rides, shops and features needs
 - With Cloud shadows on, the shadows no longer jump between behind and in front of the water and other see-through things as the camera zooms out or moves over a wide view
 - River banks and other cut-out textures no longer have stripes missing on some old graphics cards, with the background's light blue showing through
+- With Zoom out further or Free camera on, visitors' shadows no longer blink when the camera is far out, and with Cloud shadows on, light streaks and patches no longer flash over the ground as the camera moves
 
 ## 0.7.0 (2026-12-26)
 
