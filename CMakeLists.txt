@@ -70,6 +70,7 @@ file(GLOB_RECURSE TPW_OVERRIDE_HEADERS CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURREN
      ${CMAKE_CURRENT_SOURCE_DIR}/overrides/include/* ${CMAKE_CURRENT_SOURCE_DIR}/overrides/platform/*.h)
 # The fixes' own headers, which tpw-decomp has no copy of (export_split.py's port_only_header): their override is the header.
 set(TPW_PORT_ONLY_HEADERS
+    include/AdmissionGuide.h
     include/CellIdLookup.h
     include/EntertainerSecondActs.h
     include/FlyZone.h

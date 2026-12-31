@@ -6,6 +6,7 @@
 
 - New mod: Unlimited staff. Hire as many staff as you like, with no limit per job. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 - New mod: Quick-fire staff. Fire a worker with one click in the All Staff list. The game does not ask if you are sure. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- New mod: Admission price guide. The ticket price screen shows which prices your visitors find cheap, fair or too high. Off until you turn it on in Mods (Thanks @CornyDonkeh)
 
 ### Bug Fixes
 

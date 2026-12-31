@@ -1,6 +1,7 @@
 // mods.cpp: the hooks the mods that are on switch on, put into the game (mods.h).
 #include "mods.h"
 
+#include "AdmissionGuide.h"
 #include "EntertainerSecondActs.h"
 #include "Ps1PickRotation.h"
 #include "Ps1SaveRepair.h"
@@ -31,6 +32,7 @@ void Apply(const Hooks& hooks) {
     gModPs2Characters = hooks.ps2Characters;
     gModUnlimitedStaff = hooks.unlimitedStaff;
     gModQuickFireStaff = hooks.quickFireStaff;
+    gModAdmissionGuide = hooks.admissionGuide;
 }
 
 }  // namespace tpw::mods
