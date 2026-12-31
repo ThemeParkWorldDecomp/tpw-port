@@ -5,6 +5,7 @@
 #include "Ps1PickRotation.h"
 #include "Ps1SaveRepair.h"
 #include "Ps2Characters.h"
+#include "QuickFireStaff.h"
 #include "RideBadges.h"
 #include "StaffHiring.h"
 #include "ThingReceivers.h"
@@ -29,6 +30,7 @@ void Apply(const Hooks& hooks) {
     gModEntertainerSecondActs = hooks.entertainerSecondActs;
     gModPs2Characters = hooks.ps2Characters;
     gModUnlimitedStaff = hooks.unlimitedStaff;
+    gModQuickFireStaff = hooks.quickFireStaff;
 }
 
 }  // namespace tpw::mods

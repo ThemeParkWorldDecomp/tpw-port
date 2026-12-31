@@ -85,6 +85,7 @@ set(TPW_PORT_ONLY_HEADERS
     include/Ps1PickRotation.h
     include/Ps1SaveRepair.h
     include/Ps2Characters.h
+    include/QuickFireStaff.h
     include/RideBadges.h
     include/SavedRideTypes.h
     include/StaffHiring.h

@@ -38,6 +38,7 @@ struct Hooks {
     bool entertainerSecondActs = false;   // entertainer_second_acts: the eight costumes with an unused second act play it at random as well as their first (include/EntertainerSecondActs.h)
     bool ps2Characters = false;       // ps2_characters: the children, staff and entertainers with a converted PS2 model are drawn as that 3D model instead of their sprite, draw only (include/Ps2Characters.h)
     bool unlimitedStaff = false;      // unlimited_staff: a job's candidates go on being offered past its cap of staff in the park (include/StaffHiring.h)
+    bool quickFireStaff = false;      // quick_fire_staff: each row of the All Staff panel has a boot that fires its worker at once (include/QuickFireStaff.h)
 };
 
 // A compiled-in mod, as its mod.json describes it.
@@ -74,8 +75,8 @@ inline std::string Key(const Mod& mod) { return "mod." + mod.id; }
 // include/RideBadges.h's gModPs1Badge, include/Ps1SaveRepair.h's gModPs1SaveRepair
 // include/Ps1PickRotation.h's gModPs1PickRotation and
 // include/TpiWorlds.h's gModTpiWorlds and gModTpiIslands, include/EntertainerSecondActs.h's gModEntertainerSecondActs,
-// include/StaffHiring.h's gModUnlimitedStaff). Before the game starts, once; never called, the
-// game's hooks stay off.
+// include/StaffHiring.h's gModUnlimitedStaff, include/QuickFireStaff.h's gModQuickFireStaff). Before the game starts,
+// once; never called, the game's hooks stay off.
 void Apply(const Hooks& hooks);
 
 }  // namespace tpw::mods
