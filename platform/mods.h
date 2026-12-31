@@ -37,6 +37,7 @@ struct Hooks {
     bool tpiIslands = false;          // tpi_islands: the island screen has a second group of islands for those worlds, and a switch between the groups (include/TpiWorlds.h)
     bool entertainerSecondActs = false;   // entertainer_second_acts: the eight costumes with an unused second act play it at random as well as their first (include/EntertainerSecondActs.h)
     bool ps2Characters = false;       // ps2_characters: the children, staff and entertainers with a converted PS2 model are drawn as that 3D model instead of their sprite, draw only (include/Ps2Characters.h)
+    bool unlimitedStaff = false;      // unlimited_staff: a job's candidates go on being offered past its cap of staff in the park (include/StaffHiring.h)
 };
 
 // A compiled-in mod, as its mod.json describes it.
@@ -72,7 +73,8 @@ inline std::string Key(const Mod& mod) { return "mod." + mod.id; }
 // gModStaffBridgeWander, gModLandRoughEdges, gModLandFairPrice, gModLandThinStrips, gModLandUnbought and gModPs1Ground,
 // include/RideBadges.h's gModPs1Badge, include/Ps1SaveRepair.h's gModPs1SaveRepair
 // include/Ps1PickRotation.h's gModPs1PickRotation and
-// include/TpiWorlds.h's gModTpiWorlds and gModTpiIslands, include/EntertainerSecondActs.h's gModEntertainerSecondActs). Before the game starts, once; never called, the
+// include/TpiWorlds.h's gModTpiWorlds and gModTpiIslands, include/EntertainerSecondActs.h's gModEntertainerSecondActs,
+// include/StaffHiring.h's gModUnlimitedStaff). Before the game starts, once; never called, the
 // game's hooks stay off.
 void Apply(const Hooks& hooks);
 

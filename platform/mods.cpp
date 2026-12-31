@@ -6,6 +6,7 @@
 #include "Ps1SaveRepair.h"
 #include "Ps2Characters.h"
 #include "RideBadges.h"
+#include "StaffHiring.h"
 #include "ThingReceivers.h"
 #include "TpiWorlds.h"
 
@@ -27,6 +28,7 @@ void Apply(const Hooks& hooks) {
     gModTpiIslands = hooks.tpiIslands;
     gModEntertainerSecondActs = hooks.entertainerSecondActs;
     gModPs2Characters = hooks.ps2Characters;
+    gModUnlimitedStaff = hooks.unlimitedStaff;
 }
 
 }  // namespace tpw::mods

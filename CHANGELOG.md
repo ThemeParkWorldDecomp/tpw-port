@@ -2,6 +2,10 @@
 
 ## 0.7.1 (not released yet)
 
+### New Features
+
+- New mod: Unlimited staff. Hire as many staff as you like, with no limit per job. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+
 ### Bug Fixes
 
 - With Zoom out further or Free camera on, scenery, rides and ground in a very large park no longer vanish or blink when seen from far away: one view now has room for more than twice what a park of 292 rides, shops and features needs
