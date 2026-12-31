@@ -5,6 +5,7 @@
 ### Bug Fixes
 
 - With Zoom out further or Free camera on, a very large park seen from far away no longer loses scenery and rides that vanish, come back and vanish again as the camera moves: one view now has room for eight times as much as the original's, which was made for a camera that never sees a whole park
+- With Cloud shadows on, the shadows no longer jump between behind and in front of the water and other see-through things as the camera zooms out or moves over a wide view
 
 ## 0.7.0 (2026-12-26)
 

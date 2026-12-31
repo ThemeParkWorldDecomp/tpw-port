@@ -1502,8 +1502,9 @@ finished:
         mShadowPrimitive = nullptr;
         return 1;
     }
-    const int32_t depth = static_cast<int32_t>(static_cast<uint32_t>(used) * 1900000u);
-    return gei_DrawPrimitive->ExecuteCurrentPrimitive(static_cast<float>(depth)) == 0 ? 0 : 1;
+    // TPW_PORT_FIX shadoworder CHField::DrawSkyShadow | Mac: the cloud shadows' place among the see-through things is the vertex count times 1900000 in 32 bits, divided by the count again when drawn: 1900000, behind everything, up to 1130 vertices, then negative (in front of everything) or anything between | Port: always 1900000 | Why: far views hold more vertices than that, and the count changes with every move of the camera, so the shadows jumped between behind and in front of the water and the other see-through things
+    const float depth = static_cast<float>(used) * 1900000.0f;
+    return gei_DrawPrimitive->ExecuteCurrentPrimitive(depth) == 0 ? 0 : 1;
 }
 
 // 0x1001271c
