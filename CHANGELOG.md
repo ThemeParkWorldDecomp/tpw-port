@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.8.1 (not released yet)
+
 ## 0.8.0 (2026-12-31)
 
 ### New Features
