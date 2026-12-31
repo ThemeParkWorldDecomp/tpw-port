@@ -480,7 +480,7 @@ SPrimitive* SRenderListEntry::SetupPrimitive(int32_t faceSetNumber, int32_t* ext
 // waiting to be drawn at 0x100c562c and the tree of texture pages at 0x100b162c.
 
 SRenderGroup gRenderGroups[0x1000];
-SRenderFace gRenderFaces[0x8000];
+SRenderFace gRenderFaces[kMaxRenderFaces];
 
 namespace {
 
@@ -490,6 +490,15 @@ constexpr uint32_t kNodePoints = 0x01000000;
 constexpr uint32_t kEntryUnsorted = 0x02000000;
 // What a face set without a texture entry is drawn with.
 constexpr int32_t kUntexturedBlend = 0x1256;
+
+// farlimits: how many vertices the face sets drawn as one primitive may bring, which leaves 16384 of the 65536 a face can
+// name for the ones clipping adds.
+constexpr int32_t kPrimitiveVertices = 0xc000;
+
+int32_t FaceSetVertices(const SRenderListEntry* entry, int32_t faceSet) {
+    const sFaceSet& set = entry->mNode->mFaceSets[faceSet];
+    return static_cast<int32_t>(set.mF0A) - static_cast<int32_t>(set.mF08) + 1;
+}
 
 // A face set's place in the tree: a new group for the page, filled with the face.
 void StartGroup(SRenderGroup* group, uintptr_t page, SRenderFace* face) {
@@ -552,6 +561,7 @@ int32_t CRenderList::RenderByTexture() {
         // (Computed before the loop even when there are no face sets.)
         sFaceSet* faceSet = node->mFaceSets.get() + (static_cast<int32_t>(faceSetCount) - 1);
         for (uint32_t n = faceSetCount; n-- > 0; --faceSet) {
+            if (nextFace == faces + kMaxRenderFaces) break;   // farlimits: the work array is full
             sTexture* textureRecord = faceSet->mTexture.get();
             CsTexture* texture = textureRecord != nullptr ? textureRecord->mTexture.get() : nullptr;
             const bool framed = textureRecord != nullptr && (gei_TextureSettings.mFlags & kSettingsFrames) != 0;
@@ -641,6 +651,13 @@ int32_t CRenderList::RenderByTexture() {
             if (primitive == nullptr) {
                 primitive = entry->SetupPrimitive(face->mFaceSet, &extra);
                 // Quirk: a face set with nothing to draw ends the whole list, successfully.
+                if (primitive == nullptr) return 1;
+            }
+            // TPW_PORT_FIX farlimits CRenderList::RenderByTexture | Mac: every face set of a page with the same blending mode goes into one primitive, whose pool holds 32768 vertices | Port: a new primitive is started before one passes kPrimitiveVertices | Why: the port's pools hold 262144 (v5L47), but a face names its vertices with 16 bits: past 65536 the numbers start again at 0 and the faces are drawn between the wrong vertices; some hundreds of copies of one object in view are enough
+            if (primitive->mVertexCount != 0 &&
+                primitive->mVertexCount + FaceSetVertices(entry, face->mFaceSet) > kPrimitiveVertices) {
+                if (gei_DrawPrimitive->ExecuteCurrentPrimitive(-1.0f) == 0) return 0;
+                primitive = entry->SetupPrimitive(face->mFaceSet, &extra);
                 if (primitive == nullptr) return 1;
             }
             if (entry->CalcRenderEntry(primitive, face->mFaceSet, extra) == 0) return 0;

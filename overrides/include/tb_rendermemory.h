@@ -43,6 +43,8 @@ public:
 // TPW_PORT_FIX v5L47 CRenderMemory::Init | Mac: 4096 records and two pools of 1 MB of vertices and 64 KB of indices, and nothing checks the records | Port: 65536 records and pools eight times as large (kPoolScale) | Why: on a screen over about 2600 pixels high the UI's 16-pixel pieces make more than 4096 primitives a frame (5443 with Park Information open at 3840 x 2160), so the dynamic records ran over the static ones and off the end of the table: the panel body and the handheld vanished and a primitive's texture pointer could be vertex data (SetTexture crash)
         kInfoCount = 0x10000,
         kPoolScale = 8,
+// TPW_PORT_FIX farlimits CRenderMemory::Init | Mac: scratch space for 65536 transformed vertices a view, and a mesh node that finds none left is left out of the picture without a word | Port: eight times as much | Why: Zoom out further and Free camera show the whole park at once, which the Mac's camera never did; about a thousand scenery objects in one view fill the space (fewer in the SimCoaster/TPI worlds, whose ground alone takes a quarter of it), and which objects are left out changes as the camera moves
+        kScratchSize = 0x800000,
     };
 
     CRenderMemory();                             // 0x10026b48
@@ -81,7 +83,7 @@ public:
     int32_t mCurrentRenderType;     // 0x04  its low two bits (md_CurrentRenderType in the assertion text)
     CRenderMemoryType mPools[2];     // 0x08  static, dynamic
     SRenderLoadInfo* mCurrent;       // 0x38
-    uint8_t* mScratchEnd;            // 0x3c  mScratch + 0x100000
+    uint8_t* mScratchEnd;            // 0x3c  mScratch + kScratchSize
     int32_t mF40;                    // 0x40  not written by the functions translated so far
     SRenderLoadInfo* mInfos;         // 0x44  kInfoCount records
     int32_t mInfoCount;              // 0x48
@@ -90,7 +92,7 @@ public:
     int32_t mNextStatic;             // 0x54  counts down from mInfoCount - 1
     uint8_t* mScratch;               // 0x58  mScratchBlock rounded up to 16 bytes
     uint8_t* mScratchNext;           // 0x5c
-    uint8_t* mScratchBlock;          // 0x60  0x10000f bytes
+    uint8_t* mScratchBlock;          // 0x60  kScratchSize + 0xf bytes
 };
 
 extern CRenderMemory* gei_RenderMemory;   // engine data 0x10165630 (not exported; name invented)

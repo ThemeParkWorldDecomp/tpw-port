@@ -1509,6 +1509,32 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   else()
     add_test(NAME cache_grow COMMAND tpw_host_cache_grow)
   endif()
+  # How much one view of the park may hold (the port's fix farlimits): the real CRenderList::AddEntry and RenderByTexture and
+  # the real CRenderMemory with more mesh nodes, vertices and face sets than the original has room for, on made-up nodes.
+  # Made in both builds; without the port's fixes it checks the original's limits.
+  add_executable(tpw_host_far_limits ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_far_limits.cpp
+    ${TPW_DECOMP_DIR}/src/engine/RenderList.cpp ${TPW_DECOMP_DIR}/src/engine/RenderMemory.cpp ${TPW_DECOMP_DIR}/platform/arena.cpp)
+  target_include_directories(tpw_host_far_limits PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  # the test's own switch for the fixed path, as proc_cap's
+  if(TPW_PORT_FIX)
+    target_compile_definitions(tpw_host_far_limits PRIVATE TPW_TEST_PORT_FIX)
+  endif()
+  tpw_slice(TARGET tpw_host_far_limits NAME far_limits KEEP
+    __ZN11CRenderList8AddEntryER7CMatrixS1_PP6CLightP9tag_sNodei   # CRenderList::AddEntry(CMatrix&, CMatrix&, CLight**, tag_sNode*, int)
+    __ZN11CRenderList5ResetEv   # CRenderList::Reset()
+    __ZN11CRenderList15RenderByTextureEv   # CRenderList::RenderByTexture()
+    __ZN13CRenderMemoryC1Ev   # CRenderMemory::CRenderMemory()
+    __ZN13CRenderMemory4InitEv   # CRenderMemory::Init()
+    __ZN13CRenderMemory5CloseEv   # CRenderMemory::Close()
+    __ZN13CRenderMemory5ResetEi   # CRenderMemory::Reset(int)
+    __ZN13CRenderMemory18GetVertexBufferPtrEi   # CRenderMemory::GetVertexBufferPtr(int)
+    _gRenderFaces
+    _gRenderGroups)
+  if(tpw_platform_tests_skipped)
+    set_target_properties(tpw_host_far_limits PROPERTIES EXCLUDE_FROM_ALL ON)
+  else()
+    add_test(NAME far_limits COMMAND tpw_host_far_limits)
+  endif()
   # Tall coaster supports whose ground footprint is outside the ride camera's view.
   add_executable(tpw_host_pylon_visibility ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_pylon_visibility.cpp
     ${TPW_DECOMP_DIR}/src/game/TPMesh.cpp ${TPW_DECOMP_DIR}/src/engine/MapWho.cpp
