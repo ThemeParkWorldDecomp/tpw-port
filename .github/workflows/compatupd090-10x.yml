@@ -1,0 +1,267 @@
+# Throwaway branch only: the new and changed tests of the 2.0 update change, each one alone, RUNS times on every kind of
+# runner build.yml uses. The translation's side of the change is not on a server, so this branch carries it as a patch
+# (.github/compatupd090.patch) that each job applies to the public tpw-decomp submodule.
+name: compatupd090-10x
+on:
+  push:
+    branches: ['ci/compatupd090-10x']
+permissions:
+  contents: read
+env:
+  RUNS: '10'
+  TESTS: rtpatch update20_import unofficial_language importer import_status
+  TARGETS: tpw_rtpatch_tests tpw_update20_import_tests tpw_unofficial_language_tests tpw_importer_tests tpw_import_status_tests
+jobs:
+  unit-mac-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The translation's changes, on the submodule
+        shell: bash
+        run: |
+          git -C tpw-decomp apply --index --whitespace=nowarn "$PWD/.github/compatupd090.patch"
+          git -C tpw-decomp diff --cached --stat | tail -n 1
+          rm -rf mods   # built without mods: the change does not touch them
+      - name: The build's packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sh .github/apt-get.sh update
+          sh .github/apt-get.sh install -y --no-install-recommends build-essential cmake ninja-build python3 git \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev \
+            xvfb mesa-vulkan-drivers libvulkan1 glslang-tools libclang-18-dev
+      - name: Build the launcher
+        run: if [ "$RUNNER_OS" = macOS ]; then make; else cmake -S . -B build -G Ninja && cmake --build build --target tpw_launcher; fi
+      - name: Build the tests and run each one alone RUNS times
+        env:
+          SDL_VIDEO_DRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          bin=build/cmake/CMake.app/Contents/bin
+          [ -x "$bin/cmake" ] && PATH="$PWD/$bin:$PATH"
+          cmake --build build --target $TARGETS
+          one() {
+            ctest --test-dir build -R "^$1\$" --output-on-failure
+          }
+          bad=0
+          for t in $TESTS; do
+            green=0
+            for i in $(seq 1 "$RUNS"); do
+              # A disabled test leaves ctest's exit code 0: the line must say Passed.
+              if one "$t" >out.txt 2>&1 && grep -qE "Test +#[0-9]+: $t \.+ +Passed" out.txt; then
+                green=$((green + 1))
+              else
+                echo "$t: run $i FAILED"; cat out.txt
+              fi
+              grep -E "Test +#[0-9]+: $t " out.txt || true
+            done
+            grep -hE '[0-9]+ (checks|failures|failed|passed)' build/Testing/Temporary/LastTest.log | tail -n 2 || true
+            echo "COUNT $t: $green of $RUNS green"
+            [ "$green" = "$RUNS" ] || bad=1
+          done
+          exit "$bad"
+
+  unit-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The translation's changes, on the submodule
+        shell: bash
+        run: |
+          git -C tpw-decomp apply --index --whitespace=nowarn "$PWD/.github/compatupd090.patch"
+          git -C tpw-decomp diff --cached --stat | tail -n 1
+          rm -rf mods   # built without mods: the change does not touch them
+      - name: Build the launcher
+        shell: cmd
+        run: build.cmd TOOLS=fetch
+      - name: Build the tests and run each one alone RUNS times
+        shell: pwsh
+        env:
+          SDL_VIDEO_DRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          $tools = Join-Path $pwd 'build\tools'
+          $env:PATH = "$tools\llvm-mingw\bin;$tools\cmake\bin;$tools\ninja;$tools\python;$env:PATH"
+          & cmake.exe --build build --target $env:TARGETS.Split(' ')
+          if ($LASTEXITCODE -ne 0) { throw "the build exited with $LASTEXITCODE" }
+          $bad = $false
+          foreach ($t in $env:TESTS.Split(' ')) {
+            $green = 0
+            foreach ($i in 1..[int]$env:RUNS) {
+              # A disabled test leaves ctest's exit code 0: the line must say Passed.
+              $out = & ctest.exe --test-dir build -R "^$t`$" --output-on-failure 2>&1 | ForEach-Object { "$_" }
+              $code = $LASTEXITCODE
+              if ($code -eq 0 -and ($out -match "Test +#[0-9]+: $t \.+ +Passed")) { $green++ } else { Write-Host "${t}: run $i FAILED ($code)"; $out | ForEach-Object { Write-Host $_ } }
+              $out -match "Test +#[0-9]+: $t " | ForEach-Object { Write-Host $_ }
+            }
+            Select-String -LiteralPath build\Testing\Temporary\LastTest.log -Pattern '[0-9]+ (checks|failures|failed|passed)' | Select-Object -Last 2 | ForEach-Object { Write-Host $_.Line }
+            Write-Host "COUNT ${t}: $green of $env:RUNS green"
+            if ($green -ne [int]$env:RUNS) { $bad = $true }
+          }
+          if ($bad) { exit 1 }
+          exit 0
+
+  ui-mac-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The translation's changes, on the submodule
+        shell: bash
+        run: |
+          git -C tpw-decomp apply --index --whitespace=nowarn "$PWD/.github/compatupd090.patch"
+          git -C tpw-decomp diff --cached --stat | tail -n 1
+          rm -rf mods   # built without mods: the change does not touch them
+      - name: The build's packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sh .github/apt-get.sh update
+          sh .github/apt-get.sh install -y --no-install-recommends build-essential cmake ninja-build python3 git \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev \
+            xvfb mesa-vulkan-drivers libvulkan1 glslang-tools libclang-18-dev
+      - name: Build the launcher
+        run: if [ "$RUNNER_OS" = macOS ]; then make; else cmake -S . -B build -G Ninja && cmake --build build --target tpw_launcher; fi
+      - name: Build the tests and run each one alone RUNS times
+        run: |
+          bin=build/cmake/CMake.app/Contents/bin
+          [ -x "$bin/cmake" ] && PATH="$PWD/$bin:$PATH"
+          cmake --build build --target tpw_launcher_ui_tests
+          one() {
+            if [ "$RUNNER_OS" = Linux ]; then
+              SDL_AUDIO_DRIVER=dummy xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build -R "^$1\$" --output-on-failure
+            else
+              ctest --test-dir build -R "^$1\$" --output-on-failure
+            fi
+          }
+          bad=0
+          for t in launcher_ui; do
+            green=0
+            for i in $(seq 1 "$RUNS"); do
+              # A disabled test leaves ctest's exit code 0: the line must say Passed.
+              if one "$t" >out.txt 2>&1 && grep -qE "Test +#[0-9]+: $t \.+ +Passed" out.txt; then
+                green=$((green + 1))
+              else
+                echo "$t: run $i FAILED"; cat out.txt
+              fi
+              grep -E "Test +#[0-9]+: $t " out.txt || true
+            done
+            grep -hE '[0-9]+ (checks|failures|failed|passed)' build/Testing/Temporary/LastTest.log | tail -n 2 || true
+            echo "COUNT $t: $green of $RUNS green"
+            [ "$green" = "$RUNS" ] || bad=1
+          done
+          exit "$bad"
+
+  ui-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The translation's changes, on the submodule
+        shell: bash
+        run: |
+          git -C tpw-decomp apply --index --whitespace=nowarn "$PWD/.github/compatupd090.patch"
+          git -C tpw-decomp diff --cached --stat | tail -n 1
+          rm -rf mods   # built without mods: the change does not touch them
+      - name: Build the launcher
+        shell: cmd
+        run: build.cmd TOOLS=fetch
+      - name: Build the tests and run each one alone RUNS times
+        shell: pwsh
+        run: |
+          $tools = Join-Path $pwd 'build\tools'
+          $env:PATH = "$tools\llvm-mingw\bin;$tools\cmake\bin;$tools\ninja;$tools\python;$env:PATH"
+          & cmake.exe --build build --target tpw_launcher_ui_tests
+          if ($LASTEXITCODE -ne 0) { throw "the build exited with $LASTEXITCODE" }
+          $bad = $false
+          foreach ($t in 'launcher_ui') {
+            $green = 0
+            foreach ($i in 1..[int]$env:RUNS) {
+              # A disabled test leaves ctest's exit code 0: the line must say Passed.
+              $out = & ctest.exe --test-dir build -R "^$t`$" --output-on-failure 2>&1 | ForEach-Object { "$_" }
+              $code = $LASTEXITCODE
+              if ($code -eq 0 -and ($out -match "Test +#[0-9]+: $t \.+ +Passed")) { $green++ } else { Write-Host "${t}: run $i FAILED ($code)"; $out | ForEach-Object { Write-Host $_ } }
+              $out -match "Test +#[0-9]+: $t " | ForEach-Object { Write-Host $_ }
+            }
+            Select-String -LiteralPath build\Testing\Temporary\LastTest.log -Pattern '[0-9]+ (checks|failures|failed|passed)' | Select-Object -Last 2 | ForEach-Object { Write-Host $_.Line }
+            Write-Host "COUNT ${t}: $green of $env:RUNS green"
+            if ($green -ne [int]$env:RUNS) { $bad = $true }
+          }
+          if ($bad) { exit 1 }
+          exit 0
+
+  # The changed code builds for Android.
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The translation's changes, on the submodule
+        shell: bash
+        run: |
+          git -C tpw-decomp apply --index --whitespace=nowarn "$PWD/.github/compatupd090.patch"
+          git -C tpw-decomp diff --cached --stat | tail -n 1
+          rm -rf mods   # built without mods: the change does not touch them
+      # Up to three attempts, 10 seconds apart (as the Windows jobs' curl --retry-delay 10): an NDK download can break off
+      # and leave a partial package, which is purged before the next attempt so it is fetched again whole (flutter_litert's
+      # NDK retry, its flutter-ci.yml). The toolchain file must be there at the end.
+      - name: Install Android SDK packages
+        run: |
+          for attempt in 1 2 3; do
+            "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install \
+              "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0" &&
+              [ -f "${ANDROID_HOME}/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" ] && exit 0
+            echo "::warning::the Android SDK install failed in attempt $attempt"
+            [ "$attempt" -lt 3 ] || break
+            rm -rf "${ANDROID_HOME}/ndk/28.2.13676358" "${ANDROID_HOME}/.temp"
+            sleep 10
+          done
+          exit 1
+      - name: Build the Android launcher
+        run: |
+          cmake -S . -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_HOME}/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static
+          cmake --build build-android --target tpw_launcher
+      - name: Package the debug APK
+        run: |
+          python3 launcher/android/package.py --build-dir build-android \
+            --android-jar "${ANDROID_HOME}/platforms/android-36/android.jar" \
+            --build-tools-dir "${ANDROID_HOME}/build-tools/36.0.0" \
+            --output-apk build-android/stp-tpw-arm64-debug.apk
