@@ -12,7 +12,9 @@
 # Flatpak's is), and packs it with appimagetool. Nothing else goes in: SDL opens the window system, the sound system and
 # the graphics driver (OpenGL, or the Vulkan loader) of the machine at run time, as on any other Linux. The launcher keeps
 # its data folder where the Linux build does (~/.local/share/STP-TPW Launcher) and writes nothing beside its program, so
-# the AppImage's read-only mount is all it needs. appimagetool and the AppImage runtime it puts at the file's head are
+# the AppImage's read-only mount is all it needs. (Beside the AppImage's own file it writes only when the player presses
+# Update and Relaunch, launcher/ui/appimage_update.h, which looks for the file's name on the release as it is made here:
+# STP-TPW-Launcher-<version>-x86_64.AppImage, with its line in SHA256SUMS.txt.) appimagetool and the AppImage runtime it puts at the file's head are
 # fetched once into build/appimage/tools, each from a pinned release and checked against its SHA-256 (APPIMAGETOOL and
 # APPIMAGE_RUNTIME name files of your own instead). The runtime is the static one: the AppImage needs FUSE to mount
 # itself but no libfuse2, and runs without FUSE with --appimage-extract-and-run.

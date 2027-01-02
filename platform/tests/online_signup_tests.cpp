@@ -6,11 +6,21 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#else
+#include <process.h>
+#endif
+
+#include "platform.h"
 #include "platform/online_boss.h"
 #include "platform/online_signup.h"
 
@@ -551,6 +561,55 @@ void TestJob() {
           "Wipe of a request: its password, e-mail and code");
 }
 
+// What the log says of a job: that it was sent and how it went, never the account's name, its number, the e-mail, the password
+// or the code. Players send the log in public.
+void TestLog() {
+#ifndef _WIN32
+    const int pid = static_cast<int>(getpid());
+#else
+    const int pid = _getpid();
+#endif
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("tpw-online-signup-" + std::to_string(pid));
+    std::string err;
+    const char* argv[] = {"online_signup_tests"};
+    Check(tpw::OpenLogFile(root, "online_signup_tests", 1, argv, err), "the log file: " + err);
+    const auto run = [](const Request& request, std::vector<uint8_t> answer) {
+        Script s;
+        s.answer = std::move(answer);
+        boss::SetTransportMaker([&s] { return std::make_unique<FakeTransport>(s); });
+        Job job;
+        job.Start("127.0.0.1", 17598, request, 2);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!job.Done() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        Check(job.Done(), "the job for the log answers");
+        job.Take();
+    };
+    Request request = Good();
+    request.name = u"Wexbury Dray";
+    request.password = u"plovermoss81";
+    request.email = u"dray@wexbury.example";
+    run(request, Reply(21, 0, 10, request.name, 8675309));
+    request.password = u"short";   // refused before anything is sent
+    run(request, {});
+    tpw::Log("online: Wexbury Dray is in the room");   // the name in any line after that
+    tpw::CloseLogFile();
+    boss::SetTransportMaker(nullptr);
+    std::string text;
+    {
+        std::ifstream in(root / tpw::kLogFileName, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    Check(text.find("online: sign-up sent to 127.0.0.1:17598\n") != std::string::npos, "the log: the sign-up was sent");
+    Check(text.find("online: sign-up done\n") != std::string::npos, "the log: the sign-up was made");
+    Check(text.find("online: sign-up refused (") != std::string::npos, "the log: the second was refused");
+    Check(text.find("online: <account> is in the room\n") != std::string::npos, "the log: the account's name in a later line");
+    for (const char* theirs : {"Wexbury", "wexbury", "Dray", "dray", "plovermoss81", "8675309"})
+        Check(text.find(theirs) == std::string::npos, std::string("the log does not hold ") + theirs);
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
 void TestTexts() {
     for (int i = 0; i < static_cast<int>(Text::Count); ++i)
         Check(GetText(static_cast<Text>(i))[0] != 0, "text " + std::to_string(i) + " is not empty");
@@ -590,6 +649,7 @@ int main() {
     TestRules();
     TestExchange();
     TestJob();
+    TestLog();
     TestTexts();
     std::printf("%d of %d sign-up checks passed\n", gChecks - gFailures, gChecks);
     return gFailures == 0 ? 0 : 1;

@@ -27,6 +27,7 @@
 #if defined(__APPLE__) || defined(_WIN32)
 #include "app_icon.h"
 #include "path_text.h"
+#include "replace_file.h"
 
 extern "C" void* objc_autoreleasePoolPush(void);
 extern "C" void objc_autoreleasePoolPop(void* pool);
@@ -70,15 +71,17 @@ std::string ReadWhole(const fs::path& path) {
     return text.str();
 }
 
-// Writes `text` to `path` when the file does not hold it already (through a .part file and a rename).
+// Writes `text` to `path` when the file does not hold it already (through a file beside it and a rename).
 bool KeepFile(const fs::path& path, const std::string& text, std::string& why) {
     std::error_code ec;
     if (fs::is_regular_file(path, ec) && ReadWhole(path) == text) return true;
-    const fs::path part = tpw::PathText(path) + ".part";
+    const fs::path part = tpw::OwnPart(tpw::PathText(path));   // another launcher may be writing it too
     {
         std::ofstream out(part, std::ios::binary | std::ios::trunc);
         if (!out || !(out << text) || !out.flush()) {
             why = "cannot write " + tpw::PathText(part) + ": " + std::strerror(errno);
+            out.close();
+            fs::remove(part, ec);
             return false;
         }
     }
@@ -197,14 +200,23 @@ bool KeepBundle(const std::string& exePath, const std::string& appPath, const st
         made = existed ? "kept" : "made";
         return true;
     }
-    fs::remove(linked, ec);
-    if (link(exe.c_str(), linked.c_str()) == 0) {
-        made = existed ? "brought up to date" : "made";
-        return true;
+    // Beside it first, then over it: another launcher may be doing the same, or be starting from it.
+    const fs::path part = tpw::OwnPart(tpw::PathText(linked));
+    if (link(exe.c_str(), part.c_str()) == 0) {
+        fs::rename(part, linked, ec);
+        std::error_code ignored;
+        fs::remove(part, ignored);   // a rename between two links of one file does nothing and leaves both
+        if (!ec) {
+            made = existed ? "brought up to date" : "made";
+            return true;
+        }
     }
     // no hard links on this volume: a copy of the program instead
-    fs::copy_file(exe, linked, fs::copy_options::overwrite_existing, ec);
+    fs::copy_file(exe, part, fs::copy_options::overwrite_existing, ec);
+    if (!ec) fs::rename(part, linked, ec);
     if (ec) {
+        std::error_code ignored;
+        fs::remove(part, ignored);
         why = "cannot link or copy the program into " + tpw::PathText(macos) + ": " + ec.message();
         return false;
     }

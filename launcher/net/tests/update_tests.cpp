@@ -9,12 +9,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -44,8 +46,88 @@ void CheckEq(const std::string& got, const std::string& want, const std::string&
     Check(got == want, what + ": \"" + got + "\", not \"" + want + "\"");
 }
 
+constexpr const char* kPage = "https://github.com/ThemeParkWorldDecomp/tpw-port";
+constexpr const char* kPointer = "https://raw.githubusercontent.com/ThemeParkWorldDecomp/tpw-port/main/online.txt";
+constexpr const char* kStore = "https://store.example/file?sig=a%2Fb&x=1";   // where a release's file really is
+constexpr const char* kSums = "0123  a file\n4567  another\n";
+
+// This program as wget, told from curl by its first argument. It answers only when asked as net.cpp must ask, by
+// address: GitHub's redirect to the newest release, online.txt, and v9.8.7's files one redirect away.
+int FakeWget(const std::string& mode, const std::vector<std::string>& args) {
+    auto has = [&](const char* arg) { return std::find(args.begin(), args.end(), arg) != args.end(); };
+    auto after = [&](const char* flag) {
+        const auto at = std::find(args.begin(), args.end(), flag);
+        return at == args.end() || at + 1 == args.end() ? std::string() : *(at + 1);
+    };
+    const std::string url = args.back(), out = after("-O");
+    if (!has("--max-redirect=0") || !has("-q") || !has("--no-hsts") || after("-t") != "1" || after("-T").empty() || out.empty())
+        return 2;   // wget's "parse error"
+    auto head = [&](const std::string& lines) {
+        if (has("-S")) std::fprintf(stderr, "%s", lines.c_str());
+        std::fflush(stderr);
+    };
+    auto redirect = [&](const std::string& to) {
+        head("  HTTP/1.1 302 Found\n  Date: Fri, 01 Jan 2027 00:00:00 GMT\n  Location: " + to + "\n  Server: x\n");
+        return 8;
+    };
+    auto body = [&](const std::string& text) {
+        head("  HTTP/1.1 200 OK\n  Content-Type: text/plain\n");
+        if (out == "-") {
+            std::fwrite(text.data(), 1, text.size(), stdout);
+            std::fflush(stdout);
+        } else {
+            std::ofstream(fs::u8path(out), std::ios::binary) << text;
+        }
+        return 0;
+    };
+    if (mode == "wget-offline") return 4;   // "network failure": nothing printed
+    if (mode == "wget-sleep") SDL_Delay(30000);
+    if (mode == "wget-portal") return url.rfind("https://portal.example", 0) == 0 ? body("<html>") : redirect("https://portal.example/login");
+    if (mode == "wget-plain")   // http: never followed
+        return url.rfind("http://", 0) == 0 ? body(kSums) : redirect("http://store.example/file");
+    if (mode == "wget-round") return redirect(url);
+    if (mode == "wget-full" && url == kStore) {
+        head("  HTTP/1.1 200 OK\n");
+        return 3;   // "file I/O error"
+    }
+    if (url == std::string(kPage) + "/releases/latest") return redirect(std::string(kPage) + "/releases/tag/v9.8.7");
+    if (url == kPointer) return body("server=192.0.2.11\n");
+    if (url == std::string(kPage) + "/releases/download/v9.8.7/SUMS.txt") return redirect(kStore);
+    if (url == kStore) return body(kSums);
+    head("  HTTP/1.1 404 Not Found\n  Content-Length: 9\n");
+    return 8;
+}
+
+// This program as the curl of a download: the same files, when asked with every limit there is.
+int FakeCurlFile(const std::string& mode, const std::vector<std::string>& args) {
+    auto after = [&](const char* flag) {
+        const auto at = std::find(args.begin(), args.end(), flag);
+        return at == args.end() || at + 1 == args.end() ? std::string() : *(at + 1);
+    };
+    const bool right = args[0] == "-q" && std::find(args.begin(), args.end(), "-f") != args.end() &&
+                       std::find(args.begin(), args.end(), "-L") != args.end() && after("--max-redirs") == "5" &&
+                       after("--proto") == "=https" && after("--proto-redir") == "=https" &&
+                       after("--speed-time") == "30" && after("--speed-limit") == "100";
+    if (!right) return 2;
+    const std::string out = after("-o");
+    if (mode == "file-offline") return 6;
+    if (mode == "file-full") return 23;
+    if (args.back() != std::string(kPage) + "/releases/download/v9.8.7/SUMS.txt") {
+        if (!after("-w").empty()) std::printf("404");
+        std::fflush(stdout);
+        return 22;
+    }
+    if (out.empty()) std::fwrite(kSums, 1, std::string(kSums).size(), stdout);
+    else std::ofstream(fs::u8path(out), std::ios::binary) << kSums;
+    if (!after("-w").empty()) std::printf("200");
+    std::fflush(stdout);
+    return 0;
+}
+
 // This program as curl: TPW_NET_FAKE names the answer. Also as any program process.h starts (TestProcessFolder).
 int FakeCurl(const std::string& mode, int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--no-config") return FakeWget(mode, {argv + 1, argv + argc});
+    if (mode.rfind("file", 0) == 0 && argc > 1) return FakeCurlFile(mode, {argv + 1, argv + argc});
     if (mode == "release") std::printf("302 https://github.com/ThemeParkWorldDecomp/tpw-port/releases/tag/v9.8.7");
     else if (mode == "older") std::printf("302 https://github.com/ThemeParkWorldDecomp/tpw-port/releases/tag/v0.0.1");
     else if (mode == "none") std::printf("302 https://github.com/ThemeParkWorldDecomp/tpw-port/releases");
@@ -222,6 +304,123 @@ void TestFakeCurl(const std::string& self) {
     SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "TPW_NET_CURL", "", true);
 }
 
+// net.h ParseWget: what "wget -S" prints, in the forms of wget 1.21 and 1.25, and of a page in between.
+void TestParseWget() {
+    net::WgetAnswer a = net::ParseWget("  HTTP/1.1 302 Found\n  Server: github.com\n  Location: https://a.example/b?c=d&e=f\n");
+    Check(a.status == 302 && a.location == "https://a.example/b?c=d&e=f", "wget's redirect: " + a.location);
+    a = net::ParseWget("HTTP/2 200\r\nlocation: x\r\n");
+    Check(a.status == 200 && a.location == "x", "lower case, Windows line ends, no words after the number");
+    a = net::ParseWget("  HTTP/1.1 302 Found\n  Location: https://a.example/\n  HTTP/1.1 200 OK\n  X: y\n");
+    Check(a.status == 200 && a.location.empty(), "the last answer counts, without the earlier one's Location");
+    for (const char* none : {"", "junk\n", "HTTP/\n", "HTTP/1.1\n", "HTTP/1.1 \n", "HTTP/1.1 ab\n", "Location:\n", "Location: \n"})
+        Check(net::ParseWget(none).status == 0 && net::ParseWget(none).location.empty(), std::string("no answer in \"") + none + "\"");
+}
+
+std::string ReadAll(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// Where there is no curl (Ubuntu 24.04's desktop): the same questions and downloads by wget, one redirect at a time and
+// https only; and a release's files by curl; and with neither program, no answer that says so.
+void TestWgetAndDownloads(const fs::path& root, const std::string& self) {
+    using Problem = net::Download::Problem;
+    auto hook = [](const std::string& value) {
+        SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "TPW_NET_CURL", value.c_str(), true);
+    };
+    const fs::path file = root / "a download";
+    net::Limits limits;
+    hook("wget:" + self);
+    Check(net::NetProgram().kind == net::Program::Kind::Wget && net::NetProgram().path == self, "the hook names a wget");
+    Fake("wget");
+    net::Release r = net::LatestRelease();
+    Check(r.answered && r.version == "9.8.7" && !r.noTool, "the newest release by wget: " + r.version + " " + r.why);
+    net::OnlinePointer p = net::OnlineServerPointer();
+    Check(p.ok && p.server == "192.0.2.11", "the online server's address by wget: " + p.why);
+    Check(!net::Curl({"x"}).ok, "nothing else is asked with curl's words");
+    for (const char* how : {"wget", "file"}) {   // wget, then curl
+        const std::string by = std::string(" (") + how + ")";
+        if (std::string(how) == "file") hook(self);
+        Fake(how);
+        net::Download d = net::ReleaseText("9.8.7", "SUMS.txt");
+        d.body.erase(std::remove(d.body.begin(), d.body.end(), '\r'), d.body.end());   // stdout's on Windows
+        Check(d.ok && d.body == kSums && d.problem == Problem::None, "a short file as text" + by + ": " + d.body + d.why);
+        d = net::ReleaseFile("9.8.7", "SUMS.txt", file.u8string(), limits);
+        Check(d.ok && ReadAll(file) == kSums, "a file" + by + ": " + d.why);
+        d = net::ReleaseFile("9.8.7", "nothing", file.u8string(), limits);
+        Check(!d.ok && d.problem == Problem::NotThere, "a file the release has not" + by + ": " + d.why);
+        d = net::ReleaseText("9.8.7", "nothing");
+        Check(!d.ok && d.problem == Problem::NotThere && d.body.empty(), "a text the release has not" + by + ": " + d.why);
+        Fake((std::string(how) + "-offline").c_str());
+        d = net::ReleaseFile("9.8.7", "SUMS.txt", file.u8string(), limits);
+        Check(!d.ok && d.problem == Problem::Network, "no internet" + by + ": " + d.why);
+        Fake((std::string(how) + "-full").c_str());
+        d = net::ReleaseFile("9.8.7", "SUMS.txt", file.u8string(), limits);
+        Check(!d.ok && d.problem == Problem::Disk, "a full disk" + by + ": " + d.why);
+    }
+    hook("wget:" + self);
+    for (const char* bad : {"wget-plain", "wget-round"}) {
+        Fake(bad);
+        net::Download d = net::ReleaseFile("9.8.7", "SUMS.txt", file.u8string(), limits);
+        Check(!d.ok && d.problem == Problem::Network && d.why.find("redirect") != std::string::npos,
+              std::string("refused: ") + bad + ": " + d.why);
+    }
+    for (const char* bad : {"wget-portal", "wget-offline"}) {
+        Fake(bad);
+        r = net::LatestRelease();
+        Check(!r.answered && !r.why.empty() && !r.noTool, std::string("LatestRelease by wget refuses ") + bad + ": " + r.why);
+        p = net::OnlineServerPointer();
+        Check(!p.ok, std::string("online.txt by wget refuses ") + bad);
+    }
+    Fake("wget-sleep");
+    limits.seconds = 1;
+    Uint64 start = SDL_GetTicks();
+    r = net::LatestRelease(limits);
+    Check(!r.answered && Since(start) < 6000, "a wget that never answers: " + std::to_string(Since(start)) + " ms");
+    std::atomic<bool> cancel{true};
+    limits.seconds = 20;
+    limits.cancel = &cancel;
+    start = SDL_GetTicks();
+    const net::Download stopped = net::ReleaseFile("9.8.7", "SUMS.txt", file.u8string(), limits);
+    Check(stopped.problem == Problem::Stopped && Since(start) < 6000, "a stopped download: " + stopped.why);
+
+    hook("none");
+    r = net::LatestRelease();
+    Check(!r.answered && r.noTool && r.why.find("neither curl nor wget") != std::string::npos, "no program: " + r.why);
+    Check(!net::OnlineServerPointer().ok && net::ReleaseFile("9.8.7", "x", file.u8string(), {}).problem == Problem::NoTool &&
+              net::ReleaseText("9.8.7", "x").problem == Problem::NoTool,
+          "no program: nothing is downloaded");
+    {   // the launcher says it: a notice once, the button's and the Settings box's words as long as it lasts
+        Settings settings;
+        settings.keys["update_found"] = "9.8.7";
+        for (int launch = 0; launch < 2; ++launch) {
+            ui::update::Current current;
+            current.version = "0.0.3";
+            ui::Updater updater(settings, current);   // no hooks: net.cpp itself
+            updater.StartupCheck(1700000000);
+            Settle(updater);
+            CheckEq(updater.TakeNotice(), launch == 0 ? "The launcher cannot check for updates: install curl or wget" : "",
+                    "neither program: said once, launch " + std::to_string(launch + 1));
+            Check(updater.NoTool() && updater.Offline() && updater.Visible(), "neither program: the button is greyed and says why");
+        }
+        hook("wget:" + self);
+        Fake("wget");
+        ui::update::Current current;
+        current.version = "0.0.3";
+        ui::Updater updater(settings, current);
+        updater.StartupCheck(1700000000);
+        Settle(updater);
+        Check(!updater.NoTool() && !updater.Offline() && settings.keys["update_no_tool"] == "0", "wget installed: all is well again");
+    }
+    Fake("");
+    hook("");
+#ifndef _WIN32
+    const bool curl = fs::exists("/usr/bin/curl"), wget = fs::exists("/usr/bin/wget");
+    const net::Program program = net::NetProgram();
+    CheckEq(program.path, curl ? "/usr/bin/curl" : wget ? "/usr/bin/wget" : "", "this system's own program, curl first");
+#endif
+}
+
 // The system's curl, to a port nothing listens on (and, in the CI's offline runs, with networking denied): no answer,
 // quickly. A system without curl answers nothing too.
 void TestUnreachable() {
@@ -271,14 +470,20 @@ void TestProcessFolder(const fs::path& root, const std::string& self) {
     std::string err;
     const bool spawned = proc::Spawn({self}, err, dir.u8string());
     const Uint64 start = SDL_GetTicks();
-    while (!fs::exists(dir / "spawned.txt", ec) && Since(start) < 5000) SDL_Delay(10);
+    // Tried again until it opens: on Windows a file just renamed can be there a moment before it can be opened.
     std::ifstream in(dir / "spawned.txt");
+    while (!in.is_open() && Since(start) < 5000) {
+        SDL_Delay(10);
+        in.clear();
+        in.open(dir / "spawned.txt");
+    }
     std::string where, out, errLine;
     std::getline(in, where);
     std::getline(in, out);
     std::getline(in, errLine);
     Check(spawned && fs::equivalent(fs::u8path(where), dir, ec) && out == "out" && errLine == "err",
-          "Spawn in its working folder, its output open on the null device: " + where + " " + out + " " + errLine + err);
+          "Spawn in its working folder, its output open on the null device: " + where + " " + out + " " + errLine + err +
+              (in.is_open() ? "" : " (spawned.txt could not be opened)"));
     Fake("");
     SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "TPW_NET_CURL", "", true);
 }
@@ -313,6 +518,76 @@ void TestVersions() {
     Check(!ParseResult("RESULTS", ok, rest) && !ParseResult("a RESULT ok", ok, rest), "not RESULT lines");
 }
 
+// The Flatpak's Update button names the themepark command only to players who have it: the one install.sh --flatpak
+// writes. A player who installed the .flatpak file by hand was told to type a command that is not there (the maintainer, 2027-01-01).
+void TestFlatpakNotice(const fs::path& root) {
+    using namespace ui::update;
+    const std::string id = "io.github.ThemeParkWorldDecomp.Launcher";
+    const std::string mark = "# tpw-port installer: the Flatpak's themepark command";
+    const fs::path home = root / fs::u8path(u8"player \u00e9"), bin = home / ".local" / "bin";
+    Check(!FindFlatpak("", home.u8string()).Found() && !FindFlatpak("", "").Found(), "no FLATPAK_ID: not a Flatpak");
+    Check(!FindFlatpak("org.example.Terminal", home.u8string()).Found(), "another program's FLATPAK_ID: not our Flatpak");
+    Check(FindFlatpak(id, "").Found() && !FindFlatpak(id, "").command, "a Flatpak with no home folder: no command");
+    Check(!FindFlatpak(id, home.u8string()).command, "no themepark command");
+    fs::create_directories(bin / "themepark");
+    Check(!FindFlatpak(id, home.u8string()).command, "a folder of that name is not the command");
+    fs::remove(bin / "themepark");
+    std::ofstream(bin / "themepark") << "#!/bin/sh\n# tpw-port installer: the themepark command\n";
+    Check(!FindFlatpak(id, home.u8string()).command, "the command of an install made by install.sh updates that one");
+    std::ofstream(bin / "themepark") << "#!/bin/sh\n" << mark << "\n";
+    const FlatpakCopy flatpak = FindFlatpak(id, home.u8string());
+    Check(flatpak.Found() && flatpak.app == id && flatpak.command, "the command install.sh --flatpak writes");
+    const ByHand typed = FlatpakByHand(flatpak), downloaded = FlatpakByHand(FindFlatpak(id, root.u8string()));
+    Check(typed.notice == "To update, open a terminal and type: themepark update" && !typed.page, "with the command");
+    Check(downloaded.notice == "To update, download the new Flatpak from the release page" && downloaded.page,
+          "without it: the release page");
+#ifdef TPW_INSTALL_SH
+    std::ifstream script(TPW_INSTALL_SH);   // the line is install.sh's: changed there, it must be changed here
+    std::string line;
+    bool there = false;
+    while (std::getline(script, line)) there = there || line.rfind("FLATPAK_MARK=\"" + mark + "\"", 0) == 0;
+    Check(there, "install.sh's FLATPAK_MARK is the line looked for");
+#endif
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+// What the launcher takes itself for, from the variables Flatpak and the AppImage's runtime set: one of the two, never both.
+void TestFlatpakOrAppImage(const fs::path& root) {
+    using namespace ui::update;
+    const fs::path mount = root / "mount", program = mount / "usr" / "bin", file = root / "STP-TPW-Launcher.AppImage";
+    fs::create_directories(program);
+    std::ofstream(file) << "an AppImage\n";
+    const std::vector<std::string> names = {"FLATPAK_ID", "APPIMAGE", "APPDIR"};
+    std::vector<std::pair<bool, std::string>> before;
+    for (const std::string& name : names) {
+        const char* value = std::getenv(name.c_str());
+        before.emplace_back(value != nullptr, value != nullptr ? value : "");
+    }
+    const auto describe = [&](const std::string& flatpak, bool image) {
+        const std::vector<std::string> values = {flatpak, image ? file.u8string() : "", image ? mount.u8string() : ""};
+        for (size_t n = 0; n < names.size(); ++n)
+            if (values[n].empty()) SDL_unsetenv_unsafe(names[n].c_str());
+            else SDL_setenv_unsafe(names[n].c_str(), values[n].c_str(), 1);
+        return DescribeCurrent("0.0.3", program.u8string());
+    };
+    Current current = describe("", false);
+    Check(!current.flatpak.Found() && !current.image.appImage, "neither: a build of one's own");
+    current = describe("", true);
+    Check(!current.flatpak.Found() && current.image.appImage && current.image.canUpdate, "the AppImage: no Flatpak");
+    current = describe("org.example.Terminal", true);
+    Check(!current.flatpak.Found() && current.image.appImage && current.image.canUpdate,
+          "the AppImage started from another program's Flatpak: still the AppImage");
+    current = describe(kFlatpakId, false);
+    Check(current.flatpak.Found() && !current.image.appImage, "the Flatpak: no AppImage");
+    current = describe(kFlatpakId, true);
+    Check(current.flatpak.Found() && !current.image.appImage && !current.image.canUpdate,
+          "the Flatpak with an AppImage's variables: still the Flatpak");
+    for (size_t n = 0; n < names.size(); ++n)
+        if (before[n].first) SDL_setenv_unsafe(names[n].c_str(), before[n].second.c_str(), 1);
+        else SDL_unsetenv_unsafe(names[n].c_str());
+}
+#endif
+
 void TestFindInstall(const fs::path& root) {
     using namespace ui::update;
     const fs::path dir = root / "tpw port";
@@ -326,8 +601,21 @@ void TestFindInstall(const fs::path& root) {
     std::ofstream(dir / "source" / "install.sh") << "\n";
 #endif
     Install install = FindInstall((dir / "build").u8string() + "/");
-    Check(install.Found() && install.dir == dir.u8string(), "a script install: " + install.dir);
-    Check(!FindInstall((dir / "source").u8string()).Found(), "only from DIR/build");
+    Check(install.Found() && install.dir == dir.u8string() && !install.previous, "a script install: " + install.dir);
+    Check(!FindInstall((dir / "source").u8string()).Found(), "only from DIR/build or DIR/build-prev");
+    // The launcher of before the last switch, opened again (the maintainer, 2026-12-31: a 0.6.3 one in build-prev had the button
+    // of a prebuilt download, and opened the release page).
+    fs::create_directories(dir / "build-prev");
+    for (const char* end : {"", "/"}) {
+        install = FindInstall((dir / "build-prev").u8string() + end);
+        Check(install.Found() && install.previous && install.dir == dir.u8string(), "the one in build-prev: " + install.dir);
+        Check(StageCommand(install) == StageCommand(FindInstall((dir / "build").u8string())) &&
+                  SwapCommand(install, 7) == SwapCommand(FindInstall((dir / "build").u8string()), 7),
+              "build-prev: the same two commands as build");
+    }
+    Check(!FindInstall((dir / "build-next").u8string()).Found() && !FindInstall((dir / "build-prev2").u8string()).Found() &&
+              !FindInstall((root / "build-prev").u8string()).Found(),
+          "not build-next, not another name, not a build-prev outside an install");
     std::ofstream(dir / "channel.txt") << "nightly\n";
     Check(!FindInstall((dir / "build").u8string()).Found(), "an unknown channel");
     std::ofstream(dir / "channel.txt") << "dev\n";
@@ -388,7 +676,7 @@ void TestUpdater(const fs::path& root) {
         Check(settings.keys["update_found"] == "0.0.4" && settings.keys["update_last_check"] == std::to_string(now),
               "kept in launcher.ini");
         Check(updater.WhatsNewUrl() == net::ReleasePageUrl("0.0.4"), "What's new is the release page");
-        Check(!updater.ScriptInstall(), "a prebuilt launcher: Update opens the release page");
+        Check(!updater.UpdatesItself(), "a prebuilt launcher: Update opens the release page");
         Check(std::string(updater.ButtonText()) == "Update", "a prebuilt launcher: the button promises no relaunch");
     }
     {   // the next launch, an hour later: the banner from launcher.ini at once, and the question asked again
@@ -588,6 +876,114 @@ void TestUpdater(const fs::path& root) {
         Check(updater.TakeNotice() == "Already up to date" && !updater.Visible() && settings.keys["update_found"] == "none",
               "already current");
     }
+    {   // the same from the old launcher in build-prev: build has the newest, so the relaunch only opens that one
+        Settings settings;
+        ui::Updater::Hooks hooks = Answering("0.0.4");
+        hooks.run = [](const proc::Options& options) {
+            options.onLine("RESULT ok 0.0.4");
+            proc::Result r;
+            r.started = true;
+            r.exitCode = 0;
+            return r;
+        };
+        hooks.exists = [](const std::string&) { return false; };
+        std::vector<std::string> spawned;
+        hooks.spawn = [&](const std::vector<std::string>& argv, const std::string&, std::string&) {
+            spawned = argv;
+            return true;
+        };
+        ui::update::Current old = Stable(true);
+        old.install.previous = true;
+        ui::Updater updater(settings, old, nullptr, hooks);
+        updater.StartupCheck(now);
+        Settle(updater);
+        Check(std::string(updater.ButtonText()) == "Update and Relaunch", "build-prev: the button's words");
+        updater.Update();
+        Settle(updater);
+        Check(updater.CurrentPhase() == Phase::Staged && updater.StagedVersion() == "0.0.4" && updater.TakeNotice().empty(),
+              "build-prev, build is the newest: ready to relaunch, not \"Already up to date\"");
+        updater.Restart();
+        Check(updater.TakeQuit() && spawned == ui::update::SwapCommand(old.install, proc::CurrentId()),
+              "build-prev: the switch is started and this launcher quits");
+    }
+    // The old launcher in build-prev, and what DIR/build has (its install-info.txt): the release or something later is
+    // opened as it is, without the script (a dev build of 0.0.5 was taken back to 0.0.4); an older or unreadable one, or
+    // a new build waiting in build-next, goes through the script as before.
+    struct OldCopyCase {
+        const char* what;
+        const char* info;    // DIR/build/install-info.txt, nullptr for none
+        bool launcher;       // DIR/build has the launcher
+        bool waiting;        // DIR/build-next has one
+        bool script;         // the script is to run
+        const char* version; // of the relaunch
+    };
+    int number = 0;
+    for (const OldCopyCase& c : {OldCopyCase{"build has a later dev build", "version=0.0.5-dev\r\nchannel=dev\r\n", true, false, false, "0.0.5-dev"},
+                                 OldCopyCase{"build has the release", "commit=1\nversion=0.0.4\nchannel=stable\n", true, false, false, "0.0.4"},
+                                 OldCopyCase{"build has the release's own dev build", "version=0.0.4-dev\n", true, false, true, "0.0.4"},
+                                 OldCopyCase{"build is older", "version=0.0.3\n", true, false, true, "0.0.4"},
+                                 OldCopyCase{"build's version is not one", "version=soon\n", true, false, true, "0.0.4"},
+                                 OldCopyCase{"build says no version", "channel=stable\n", true, false, true, "0.0.4"},
+                                 OldCopyCase{"build has no install-info.txt", nullptr, true, false, true, "0.0.4"},
+                                 OldCopyCase{"build has no launcher", "version=0.0.4\n", false, false, true, "0.0.4"},
+                                 OldCopyCase{"a new build is waiting", "version=0.0.4\n", true, true, true, "0.0.4"}}) {
+#ifdef _WIN32
+        const char* program = "tpw_launcher.exe";
+#else
+        const char* program = "tpw_launcher";
+#endif
+        const std::string what = std::string("build-prev, ") + c.what;
+        const fs::path dir = root / ("old copy's " + std::to_string(++number));
+        for (const char* folder : {"build", "build-prev", "source"}) fs::create_directories(dir / folder);
+        if (c.launcher) std::ofstream(dir / "build" / program) << "x";
+        if (c.info != nullptr) std::ofstream(dir / "build" / "install-info.txt", std::ios::binary) << c.info;
+        if (c.waiting) {
+            fs::create_directories(dir / "build-next");
+            std::ofstream(dir / "build-next" / program) << "x";
+        }
+        std::ofstream(dir / "channel.txt") << "dev\n";
+        std::ofstream(dir / "source" / "install.sh") << "\n";
+        std::ofstream(dir / "source" / "install.ps1") << "\n";
+        Settings settings;
+        ui::Updater::Hooks hooks = Answering("0.0.4");
+        bool ran = false;
+        hooks.run = [&](const proc::Options& options) {
+            ran = true;
+            options.onLine("RESULT ok 0.0.4");
+            proc::Result r;
+            r.started = true;
+            r.exitCode = 0;
+            return r;
+        };
+        std::vector<std::string> spawned;
+        hooks.spawn = [&](const std::vector<std::string>& argv, const std::string&, std::string&) {
+            spawned = argv;
+            return true;
+        };
+        ui::update::Current old = Stable(false);
+        old.install = ui::update::FindInstall((dir / "build-prev").u8string());
+        Check(old.install.Found() && old.install.previous, what + ": found");
+        ui::Updater updater(settings, old, nullptr, hooks);
+        updater.StartupCheck(now);
+        Settle(updater);
+        updater.Update();
+        Settle(updater);
+        Check(ran == c.script, what + (c.script ? ": the script runs" : ": nothing is fetched or built"));
+        Check(updater.CurrentPhase() == Phase::Staged && updater.StagedVersion() == c.version,
+              what + ": ready to relaunch into " + c.version + ", not " + updater.StagedVersion());
+        updater.Restart();
+        Check(updater.TakeQuit() && spawned == ui::update::SwapCommand(old.install, proc::CurrentId()), what + ": the switch starts");
+        // The launcher in build itself never takes this way: its own version is what the answer is held against.
+        ran = false;
+        ui::update::Current now2 = old;
+        now2.install = ui::update::FindInstall((dir / "build").u8string());
+        ui::Updater current(settings, now2, nullptr, hooks);
+        current.StartupCheck(now);
+        Settle(current);
+        current.Update();
+        Settle(current);
+        Check(ran, what + ": from build, the script runs");
+    }
     {   // Update while offline: the question first, no script
         Settings settings;
         settings.keys = {{"update_found", "0.0.4"}, {"update_last_check", std::to_string(now)}};
@@ -639,6 +1035,26 @@ void TestUpdater(const fs::path& root) {
         }
         Check(Since(start) < 1000, "the updater goes at once with a check under way");
     }
+}
+
+// The scripts the updater starts never get a source set in the launcher's own environment, unless this is a build for the
+// tests; the installer's other settings stay.
+void TestSourceSettings() {
+    SDL_Environment* env = SDL_GetEnvironment();
+    const char* dropped[] = {"TPW_INSTALL_REPO", "TPW_INSTALL_STUB", "TPW_INSTALL_STUB_VERSION"};
+    for (const char* name : dropped) SDL_SetEnvironmentVariable(env, name, "http://127.0.0.1:1/other", true);
+    SDL_SetEnvironmentVariable(env, "TPW_INSTALL_APPS", "scratch", true);
+    Settings settings;
+    {
+        ui::Updater updater(settings, Stable(true), nullptr, Answering(""));
+        for (const char* name : dropped)
+            Check((SDL_GetEnvironmentVariable(env, name) != nullptr) == (TPW_LAUNCHER_HAS_TEST_HOOKS != 0),
+                  std::string("the scripts are not given ") + name + " (kept only in a build with the test hooks)");
+    }
+    const char* apps = SDL_GetEnvironmentVariable(env, "TPW_INSTALL_APPS");
+    Check(apps != nullptr && std::string(apps) == "scratch", "the scripts still get TPW_INSTALL_APPS");
+    for (const char* name : dropped) SDL_UnsetEnvironmentVariable(env, name);
+    SDL_UnsetEnvironmentVariable(env, "TPW_INSTALL_APPS");
 }
 
 // tpw-port's online.txt (net.h ParseOnlinePointer, ValidHost): the whole file or nothing.
@@ -803,6 +1219,10 @@ void TestOnlineServer() {
     Check(c.host == net::kOnlineServerBuiltIn && c.from == From::BuiltIn && !c.Named(), "then the built-in one");
     c = ui::ChooseOnlineServer("http://x", "set.example:21", "nonsense value");
     Check(c.from == From::BuiltIn && c.skipped.size() == 3, "values that are not hosts are passed over, each said");
+    // These lines go in the log, which players send in public: which setting it was and why, never what the player put in it.
+    for (const std::string& line : c.skipped)
+        Check(line.find("http://x") == std::string::npos && line.find("set.example") == std::string::npos,
+              "a value passed over is not in its line: " + line);
     Check(std::string(c.Describe()) == "the built-in address", "described for the log");
 }
 
@@ -815,10 +1235,12 @@ int main(int argc, char** argv) {
     const std::string self = fs::absolute(fs::u8path(argv[0])).u8string();
 
     TestParsers();
+    TestParseWget();
     TestVersions();
     TestFakeCurl(self);
     SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "TPW_NET_FAKE", "", true);
     TestUnreachable();
+    TestSourceSettings();
     TestOnlinePointerParse();
     TestOnlinePointerFetch(self);
     TestOnlineServer();
@@ -828,8 +1250,13 @@ int main(int argc, char** argv) {
                           ("tpw-update-tests-" + std::to_string(static_cast<long long>(std::time(nullptr))) + "-" +
                            std::to_string(proc::CurrentId()));
     fs::create_directories(root, ec);
+    TestWgetAndDownloads(root, self);
     TestUpdater(root);
     TestFindInstall(root);
+    TestFlatpakNotice(root);
+#if defined(__linux__) && defined(__x86_64__)
+    TestFlatpakOrAppImage(root);
+#endif
     TestProcessFolder(root, self);
     fs::remove_all(root, ec);
 

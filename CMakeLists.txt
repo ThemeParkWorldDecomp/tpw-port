@@ -77,6 +77,8 @@ set(TPW_PORT_ONLY_HEADERS
     include/FlyZone.h
     include/GuestInspector.h
     include/HoardingExtents.h
+    include/LargeCrowdSprites.h
+    include/LargeCrowds.h
     include/PatrolManager.h
     include/PortFarDepth.h
     include/PortFreeCamera.h
@@ -91,8 +93,13 @@ set(TPW_PORT_ONLY_HEADERS
     include/Ps2Characters.h
     include/QuickFireStaff.h
     include/RideBadges.h
+    include/SavedCapacities.h
+    include/SavedMods.h
     include/SavedRideTypes.h
+    include/ServiceCounter.h
+    include/SideshowEnjoyment.h
     include/StaffHiring.h
+    include/ThingTable.h
     include/TpiBins.h
     include/TpiBumperKind.h
     include/TpiDoorway.h
@@ -797,6 +804,14 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
     target_include_directories(tpw_host_saved_ride_types PRIVATE ${TPW_INCLUDE_DIR})
     add_test(NAME saved_ride_types COMMAND tpw_host_saved_ride_types)
   endif()
+  # The record of mods in a saved park (fix savedmods, include/SavedMods.h) and the launcher's note of a refused park
+  # (launcher/ui/held_park.h): what is written, what a damaged or later record does, which mods a park needs, and when the
+  # launcher offers to turn them on. No game data and no file.
+  if(TPW_PORT_FIX)
+    add_executable(tpw_host_saved_mods ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_saved_mods.cpp)
+    target_include_directories(tpw_host_saved_mods PRIVATE ${TPW_INCLUDE_DIR} launcher/ui)
+    add_test(NAME saved_mods COMMAND tpw_host_saved_mods)
+  endif()
   # The PS2 Guest Models mod's pure helpers (TPW_MOD_HOOK ps2_characters, include/Ps2Characters.h): the sprite sets'
   # models, the actions' clips, the render side's hash, a model's anchor and facing, the sprite's edges lifted onto the
   # view's up axis and the TGA reader, on synthetic packs. The original has no such mod, so it is made only with the
@@ -1100,6 +1115,20 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   elseif(TPW_PORT_FIX)
     add_test(NAME replay_missing_ride COMMAND tpw_host_replay_missing_ride)
   endif()
+  # The bus of a park with more visitors than its limit (the port's fix arrivals): the real CArrival::CreatePeople and
+  # HowManyPeople for a made-up park. In the original the bus keeps those who go home waiting then, so ctest runs it only
+  # with the port's fixes; a build without them makes it, and it fails.
+  add_executable(tpw_host_arrival_over_limit ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_arrival_over_limit.cpp
+    ${TPW_DECOMP_DIR}/src/game/people/Arrival.cpp)
+  target_include_directories(tpw_host_arrival_over_limit PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  tpw_slice(TARGET tpw_host_arrival_over_limit NAME arrival_over_limit KEEP
+    __ZN8CArrival12CreatePeopleEv   # CArrival::CreatePeople()
+    __ZN8CArrival13HowManyPeopleEv)   # CArrival::HowManyPeople()
+  if(tpw_platform_tests_skipped)
+    set_target_properties(tpw_host_arrival_over_limit PROPERTIES EXCLUDE_FROM_ALL ON)
+  elseif(TPW_PORT_FIX)
+    add_test(NAME arrival_over_limit COMMAND tpw_host_arrival_over_limit)
+  endif()
   # The research projects a park gets on loading for the rides it did not have when it began (the port's fix newrides,
   # tests/host_new_rides_research.cpp): the real tpw::AddResearchForNewRides, the projects' setup, NextProject and the ride
   # database's walk on a made-up lab; the world, the lab and the object controls being the test's stand-ins. Made only with
@@ -1232,6 +1261,25 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   target_include_directories(tpw_log_scrub_tests PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
   target_link_libraries(tpw_log_scrub_tests PRIVATE tpw_platform)
   add_test(NAME log_scrub COMMAND tpw_log_scrub_tests)
+  # The same rules with made-up players, home folders and computers of the Mac, Linux and Windows, in every spelling a path
+  # has in a log (slashes, doubled backslashes, \\?\, percent-encoded, quoted, any case): nothing of them may be left.
+  add_executable(tpw_log_private_tests platform/tests/log_private_tests.cpp)
+  target_include_directories(tpw_log_private_tests PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  target_link_libraries(tpw_log_private_tests PRIVATE tpw_platform)
+  add_test(NAME log_private COMMAND tpw_log_private_tests)
+  # Every way text gets out in a log (the log file, stderr, a crash's frames, Windows' captured output, the online code, old
+  # logs, Export logs), driven with a player made up of random letters planted in the environment and in a home folder of its
+  # own: no byte of what was written may name them.
+  add_executable(tpw_log_exits_tests platform/tests/log_exits_tests.cpp)
+  target_include_directories(tpw_log_exits_tests PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  target_link_libraries(tpw_log_exits_tests PRIVATE tpw_platform)
+  add_test(NAME log_exits COMMAND tpw_log_exits_tests)
+  # Integer division as the Mac does it, on every system and processor (platform/divide.cpp): each width divided by zero for
+  # real, the decoder's instruction forms, and the process that ends without it.
+  add_executable(tpw_divide_tests platform/tests/divide_tests.cpp)
+  target_include_directories(tpw_divide_tests PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform)
+  target_link_libraries(tpw_divide_tests PRIVATE tpw_platform)
+  add_test(NAME divide COMMAND tpw_divide_tests)
   # The ride badges (include/RideBadges.h, platform/ride_badges.cpp): which rides get the GOLD and PS1 tags, none with
   # "Show Ride Badges" off, and the tag's place in the Buy Ride picture. Only with the port's fixes.
   if(TPW_PORT_FIX)
@@ -1370,6 +1418,34 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
     endif()
     add_test(NAME tpi_fence_build COMMAND tpw_host_tpi_fence_build)
   endif()
+  # A whole made-up park (tests/headless_park.h: no game data, no window) with the game's own turns, arrivals, saves and
+  # drawing lists: the large-crowds mod's 10,000 visitors. The mod is the port's, so these run only with its fixes. Linked as
+  # the launcher is, so they also run on Windows.
+  if(TPW_PORT_FIX AND TARGET tpw_launcher)
+    foreach(park_source ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_large_crowds_world.cpp ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_thing_list_check.cpp)
+      string(REGEX REPLACE "^.*/host_(.*)\\.cpp$" "\\1" park_test ${park_source})
+      add_library(tpw_host_${park_test}_objects OBJECT ${park_source} launcher/pending_manual.cpp)
+      target_include_directories(tpw_host_${park_test}_objects PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform launcher)
+      target_link_libraries(tpw_host_${park_test}_objects PRIVATE SDL3::SDL3)
+      set(TPW_PARK_TEST_STUBS ${CMAKE_CURRENT_BINARY_DIR}/stubs_${park_test}.cpp)
+      tpw_gen_stubs(${TPW_PARK_TEST_STUBS} tpw_host_${park_test}_objects "Generating stand-ins for the ${park_test} test")
+      add_executable(tpw_host_${park_test} $<TARGET_OBJECTS:tpw_host_${park_test}_objects> ${TPW_PARK_TEST_STUBS})
+      target_include_directories(tpw_host_${park_test} PRIVATE ${TPW_INCLUDE_DIR} launcher)
+      target_link_libraries(tpw_host_${park_test} PRIVATE tpw tpw_platform tpw_launcher_ui)
+      if(TPW_LINUX)
+        target_link_libraries(tpw_host_${park_test} PRIVATE $<TARGET_FILE:tpw>)
+      endif()
+      if(WIN32)
+        target_link_options(tpw_host_${park_test} PRIVATE -Wl,--export-all-symbols)
+      endif()
+    endforeach()
+    foreach(part count save sprites speed)
+      add_test(NAME large_crowds_${part} COMMAND tpw_host_large_crowds_world ${part})
+      set_tests_properties(large_crowds_${part} PROPERTIES TIMEOUT 900)
+    endforeach()
+    # A saved park whose list of things names one past the table is refused and kept.
+    add_test(NAME thing_list_check COMMAND tpw_host_thing_list_check)
+  endif()
   # First person over the TPI mod's bridges and through its tunnels, walked with the camera's own frame (HandleCamera, the Up
   # and Down keys) on made-up ground, with no game data or window. Linked as the launcher is, so this also runs on Windows
   # and checks the Mac's walls with the fixes OFF.
@@ -1390,6 +1466,31 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
       target_link_options(tpw_host_tpi_first_person_crossings PRIVATE -Wl,--export-all-symbols)
     endif()
     add_test(NAME tpi_first_person_crossings COMMAND tpw_host_tpi_first_person_crossings)
+  endif()
+  # The checks on a mod's mod.json and on the mods' number list (platform/mods.cmake), on made-up mods folders.
+  if(TPW_PORT_FIX)
+    add_test(NAME mod_manifests COMMAND ${CMAKE_COMMAND} -DMODS_CMAKE=${CMAKE_CURRENT_SOURCE_DIR}/platform/mods.cmake
+             -DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/mod-manifests -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/mod_manifests.cmake)
+  endif()
+  # What each mod does to saved parks (tests/host_mod_saves.cpp): the game's own save and load on a made-up park, with each mod
+  # of the build on and off, against the level its mod.json gives. No game data and no window. A new mod is one row of its
+  # table. Linked as tpw_launcher is, with its own stand-ins.
+  if(TARGET tpw_launcher AND TPW_PORT_FIX)
+    add_library(tpw_host_mod_saves_objects OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_mod_saves.cpp launcher/pending_manual.cpp)
+    target_include_directories(tpw_host_mod_saves_objects PRIVATE ${TPW_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/platform ${TPW_DECOMP_DIR}/platform launcher ${TPW_DECOMP_DIR}/assets)
+    target_link_libraries(tpw_host_mod_saves_objects PRIVATE SDL3::SDL3)
+    set(TPW_MOD_SAVES_STUBS ${CMAKE_CURRENT_BINARY_DIR}/stubs_mod_saves.cpp)
+    tpw_gen_stubs(${TPW_MOD_SAVES_STUBS} tpw_host_mod_saves_objects "Generating stand-ins for the mods' saved parks test")
+    add_executable(tpw_host_mod_saves $<TARGET_OBJECTS:tpw_host_mod_saves_objects> ${TPW_MOD_SAVES_STUBS})
+    target_include_directories(tpw_host_mod_saves PRIVATE ${TPW_INCLUDE_DIR} launcher)
+    target_link_libraries(tpw_host_mod_saves PRIVATE tpw tpw_platform tpw_launcher_ui tpw_assets)
+    if(TPW_LINUX)
+      target_link_libraries(tpw_host_mod_saves PRIVATE $<TARGET_FILE:tpw>)
+    endif()
+    if(WIN32)
+      target_link_options(tpw_host_mod_saves PRIVATE -Wl,--export-all-symbols)
+    endif()
+    add_test(NAME mod_saves COMMAND tpw_host_mod_saves ${CMAKE_CURRENT_BINARY_DIR}/mod-saves)
   endif()
   # The keys each build gets (tests/host_pc_keys.cpp, the port's fix pc-keys): the seven real key tables and the keys SDL
   # gives them. Windows and Linux with the port's fixes have the PC original's Key Command Card, the Mac and a build without
@@ -1759,6 +1860,12 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   target_include_directories(tpw_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/launcher/ui ${CMAKE_CURRENT_SOURCE_DIR}/launcher/net)
   target_include_directories(tpw_launcher_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb ${TPW_DECOMP_DIR}/platform)   # path_text.h
   target_link_libraries(tpw_launcher_ui PUBLIC SDL3::SDL3 tpw_assets ZLIB::ZLIB)
+  # Lets the tests of Update and Relaunch answer in GitHub's place (launcher/net/net.h). Never on in a launcher given to
+  # players: nothing that builds one sets it, and ctest "update_test_hooks" reads the built program for it.
+  option(TPW_UPDATE_TEST_HOOKS "For the updater's own tests: TPW_NET_CURL names the program asked instead of curl" OFF)
+  if(TPW_UPDATE_TEST_HOOKS)
+    target_compile_definitions(tpw_launcher_ui PRIVATE TPW_UPDATE_TEST_HOOKS=1)
+  endif()
   # The launcher's version: launcher/VERSION.txt is the one place it is written (not launcher/VERSION: launcher/ is an
   # include folder, and on a case-blind disk that name would stand in for the C++ header <version>). The window's corner,
   # the About box, --version and the log file's first line all take it from here. A release is X.Y.Z, and only its tag
@@ -1882,10 +1989,10 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   add_test(NAME launcher_language_ui COMMAND tpw_launcher_ui_tests --language-only
            "${CMAKE_BINARY_DIR}/language-ui-screens")
   if(TPW_PORT_FIX)
-    add_executable(tpw_unofficial_language_tests launcher/ui/tests/host_unofficial_language.cpp)
+    add_executable(tpw_unofficial_language_tests launcher/ui/tests/host_unofficial_language.cpp launcher/sam_originals.cpp)
     target_link_libraries(tpw_unofficial_language_tests PRIVATE tpw_launcher_ui)
     # the archive and InstallShield fixture writers (assets/tests: in tpw-port, the tpw-decomp submodule's)
-    target_include_directories(tpw_unofficial_language_tests PRIVATE ${TPW_DECOMP_DIR}/assets/tests)
+    target_include_directories(tpw_unofficial_language_tests PRIVATE ${TPW_DECOMP_DIR}/assets/tests launcher)
     add_test(NAME unofficial_language COMMAND tpw_unofficial_language_tests
              "${CMAKE_BINARY_DIR}/unofficial-language-test")
   endif()
@@ -1917,10 +2024,13 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
     endif()
   endif()
   # The network module (launcher/net/) and the update check (launcher/ui/updater.h): no answer, fast, when nothing
-  # answers; junk refused; the Update button's runs of the script. Its curl is the test program itself (TPW_NET_CURL), so
-  # it needs no internet and runs where networking is blocked (the CI's offline runs).
-  add_executable(tpw_update_tests launcher/net/tests/update_tests.cpp)
+  # answers; junk refused; the Update button's runs of the script. Its curl is the test program itself (TPW_NET_CURL, in
+  # this program's own copy of net.cpp: the launcher's has no such hook), so it needs no internet and runs where networking
+  # is blocked (the CI's offline runs).
+  add_executable(tpw_update_tests launcher/net/tests/update_tests.cpp launcher/net/net.cpp)
   target_link_libraries(tpw_update_tests PRIVATE tpw_launcher_ui)
+  target_compile_definitions(tpw_update_tests PRIVATE TPW_UPDATE_TEST_HOOKS=1
+                             TPW_LAUNCHER_HAS_TEST_HOOKS=$<BOOL:${TPW_UPDATE_TEST_HOOKS}>)
   # The online.txt to publish in tpw-port (at its root there, devtools/split here) parses to the built-in address.
   foreach(online_txt online.txt devtools/split/online.txt)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${online_txt})
@@ -1928,7 +2038,21 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
       break()
     endif()
   endforeach()
+  if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/install.sh)
+    target_compile_definitions(tpw_update_tests PRIVATE TPW_INSTALL_SH="${CMAKE_CURRENT_SOURCE_DIR}/install.sh")
+  endif()
   add_test(NAME update COMMAND tpw_update_tests)
+  # "Update and Relaunch" of the Linux AppImage (launcher/ui/appimage_update.h), on files the test makes: every way it can
+  # fail, each leaving a whole launcher. The real thing: .github/installer-ci/appimage_e2e.py.
+  add_executable(tpw_appimage_update_tests launcher/ui/tests/appimage_update_tests.cpp)
+  target_link_libraries(tpw_appimage_update_tests PRIVATE tpw_launcher_ui)
+  add_test(NAME appimage_update COMMAND tpw_appimage_update_tests)
+  # The launcher of this very build cannot be pointed at another server (or can, when the option is on: the control), and
+  # nothing that makes a launcher for players turns the option on.
+  if(TARGET tpw_launcher)
+    add_test(NAME update_test_hooks COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_update_hooks.py
+             --program $<TARGET_FILE:tpw_launcher> --hooks $<IF:$<BOOL:${TPW_UPDATE_TEST_HOOKS}>,on,off>)
+  endif()
   # The game's own application on a Mac (launcher/game_app.h), the part that runs everywhere: the bundles' names, the
   # Info.plist the launcher writes for them, the arguments both ways and the .icns it writes from the icon.
   add_executable(tpw_game_app_tests launcher/tests/game_app_tests.cpp launcher/game_app.cpp)
@@ -1979,6 +2103,12 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   target_include_directories(tpw_sam_import_tests PRIVATE launcher)
   target_link_libraries(tpw_sam_import_tests PRIVATE tpw_assets)
   add_test(NAME sam_import COMMAND tpw_sam_import_tests ${CMAKE_CURRENT_BINARY_DIR})
+  # An older disc plus EA's 2.0 update (assets/update20.h), in every order, with a made-up disc and a made-up update.
+  add_executable(tpw_update20_import_tests launcher/tests/update20_import_tests.cpp launcher/sam_originals.cpp)
+  # rtp_writer.h, the writer of made-up patch files (assets/tests: in tpw-port, the tpw-decomp submodule's)
+  target_include_directories(tpw_update20_import_tests PRIVATE launcher ${TPW_DECOMP_DIR}/assets/tests)
+  target_link_libraries(tpw_update20_import_tests PRIVATE tpw_assets)
+  add_test(NAME update20_import COMMAND tpw_update20_import_tests ${CMAKE_CURRENT_BINARY_DIR})
   # launcher/sam_originals_data.inc is devtools/gen_sam_defaults.py's own output (KNOWN_OUTPUT_SHA256); when the original
   # discs are at TPW_PC_ORIGINAL (default ~/tpw-local/pc-original) with the US Mac CD's zip at TPW_MAC_CD, it is written
   # again and must be the same bytes.
@@ -2000,6 +2130,10 @@ $<TARGET_FILE:tpw>\n$<TARGET_FILE:tpw_platform>\n$<JOIN:$<TARGET_OBJECTS:${objec
   add_test(NAME own_dlsym COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_own_dlsym.py)
   # A path's string() may throw on Windows under the UTF-8 process code page: tpw::PathText in its place (platform/path_text.h).
   add_test(NAME path_text COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_path_text.py)
+  # What players send in public goes through the anonymizer (platform/log_scrub.h): no code prints a line, writes a file,
+  # copies text or logs a password, an address or a player's names in another way than the ones the check lists.
+  add_test(NAME log_privacy COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_log_privacy.py)
+  add_test(NAME log_privacy_self COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/devtools/check_log_privacy.py --self-test)
   # No compile command of the build names a folder of this tree's headers with -isystem or -idirafter, which another copy
   # in CPATH or /usr/local/include would come before (tpw-port #142): devtools/check_bundled_headers.py reads the build's
   # compile_commands.json. Xcode and Visual Studio's own generators write none, so the check is not made there.

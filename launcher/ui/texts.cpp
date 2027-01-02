@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "update20.h"
+
 namespace tpw::ui {
 
 std::string LanguageUnlockedText(const assets::LanguageStatus& language) {
@@ -448,6 +450,27 @@ bool LooksLikeOlderPressing(const ImportReport& report, const EditionStatus befo
            european > Gained(report, before, assets::kEditionUsPc) && !LooksLikeFirstRelease(report, before);
 }
 
+int OlderThan20Edition(const ImportReport& report, const EditionStatus before[6]) {
+    if (report.cancelled || report.aborted) return -1;
+    const bool disc = report.update20.older || report.firstRelease;
+    if (!disc && (!report.update20.written || AnyBaseReady(report.status))) return -1;
+    const int us = StatusIndex(assets::kEditionUsPc), eur = StatusIndex(assets::kEditionEurPc);
+    const size_t usGain = Gained(report, before, assets::kEditionUsPc), eurGain = Gained(report, before, assets::kEditionEurPc);
+    // The edition the disc is of; a disc dropped again gains nothing, so then the one with more files. The update dropped
+    // after its disc gives both editions files, so then the one that needs the fewest more.
+    auto needs = [&](int i) { return report.status[i].needed - report.status[i].neededPresent; };
+    const bool isUs = !disc              ? needs(us) <= needs(eur)
+                      : usGain != eurGain ? usGain > eurGain
+                                          : report.status[us].filesPresent >= report.status[eur].filesPresent;
+    const EditionStatus& s = report.status[isUs ? us : eur];
+    return !s.unlocked && s.filesPresent > 0 && s.missingFiles[assets::kSourcePcCd] > 0 ? (isUs ? us : eur) : -1;
+}
+
+bool LooksLikeUpdateAlone(const ImportReport& report) {
+    if (report.cancelled || report.aborted || !report.update20.seen || !report.update20.waiting) return false;
+    return !LooksLikeDisc(report) && !AnyBaseReady(report.status);
+}
+
 ResultText DescribeResult(const ImportReport& report, const EditionStatus before[6]) {
     ResultText r;
     const EditionStatus* after = report.status;
@@ -501,22 +524,46 @@ ResultText DescribeResult(const ImportReport& report, const EditionStatus before
     // A translation pack alone (not a disc that holds one): its own result, never a disc's.
     const bool pack = HoldsTranslation(report) && !LooksLikeDisc(report);
     const std::string* refused = RefusedTranslation(report);
-    const bool firstRelease = LooksLikeFirstRelease(report, before);
+    const int olderEdition = OlderThan20Edition(report, before);
+    const bool updateAlone = LooksLikeUpdateAlone(report);
     // Text tables that are no translation (ImportReport::notTranslations), said for a drop that is neither a disc nor a
     // translation's.
     const bool untranslated = !report.notTranslations.empty() && !HoldsTranslation(report) && !LooksLikeDisc(report);
     bool untranslatedShown = false;
 
-    if (firstRelease) {
-        const EditionStatus& us = after[StatusIndex(assets::kEditionUsPc)];
-        r.headline = "First release, " + NeededCount(us) + " confirmed";
-        r.lines.push_back("This US Windows CD is the first release of the game (1.0). " +
-                          Files(PressingDifferences(report)) + " on it are another version (not used).");
-        if (!report.translations.empty()) r.lines.push_back(kTranslatedLine);
-        r.lines.push_back("Install it on Windows, apply EA's official v2.0 patch, then drag in the installed game folder "
-                          "together with the CD (the music and films stay on the CD).");
-        std::string missing = MissingText(us);
-        if (!missing.empty()) r.lines.push_back(missing + ".");
+    if (updateAlone) {
+        bool some = false;   // files of a Windows edition from an earlier drop, whose old files were not kept
+        for (assets::Edition e : {assets::kEditionUsPc, assets::kEditionEurPc})
+            some = some || after[StatusIndex(e)].filesPresent > 0;
+        r.headline = "EA's 2.0 update is kept. It needs the game's disc.";
+        r.lines.push_back("This is EA's official 2.0 update, not the game. The launcher reads the new files out of it and "
+                          "never runs it.");
+        r.lines.push_back(some ? "Now drop your game disc again: the update changes files that were not kept the last time."
+                               : "Now drop your game disc. If it is older than version 2.0, the launcher brings it to 2.0.");
+    } else if (olderEdition >= 0) {
+        const EditionStatus& s = after[olderEdition];
+        if (!report.update20.known) {
+            r.headline = "Older than version 2.0, " + NeededCount(s) + " confirmed";
+            r.lines.push_back("This disc has the game from before version 2.0. " + Files(PressingDifferences(report)) +
+                              " on it are an older version (not used).");
+            if (!report.translations.empty()) r.lines.push_back(kTranslatedLine);
+            r.lines.push_back(std::string("To complete it, also drop EA's free 2.0 update, ") + assets::kUpdate20File +
+                              ". The launcher reads it and never runs it.");
+        } else {
+            r.headline = "Brought to version 2.0, " + NeededCount(s) + " confirmed";
+            if (!report.translations.empty()) r.lines.push_back(kTranslatedLine);
+            std::vector<std::string> names;
+            for (const assets::FileGap& gap : s.gaps)
+                if (gap.essential) names.push_back(gap.dest);
+            const size_t shown = std::min<size_t>(names.size(), 3);
+            if (shown) {
+                const std::string rest = names.size() > shown ? " and " + FormatCount(names.size() - shown) + " more" : "";
+                names.resize(shown);
+                std::string list = names[0];
+                for (size_t k = 1; k < shown; ++k) list += (k + 1 == shown && rest.empty() ? " and " : ", ") + names[k];
+                r.lines.push_back("Still missing: " + list + rest + ". Neither the disc nor EA's 2.0 update has the version used.");
+            }
+        }
     } else if (LooksLikeOlderPressing(report, before)) {
         // The counts of the tile's edition (SlotStatus), as the tile shows them.
         const EditionStatus& eur = SlotStatus(after, 1);
@@ -566,7 +613,7 @@ ResultText DescribeResult(const ImportReport& report, const EditionStatus before
         r.headline = "No translation found";
         for (const std::string& note : report.notTranslations) r.lines.push_back(note + ".");
         untranslatedShown = true;
-    } else if (!report.programs.empty() && report.written == 0 && report.alreadyThere == 0 && !LooksLikeDisc(report)) {
+    } else if (!report.programs.empty() && !report.update20.seen && report.written == 0 && report.alreadyThere == 0 && !LooksLikeDisc(report)) {
         // A program (ImportReport::programs), such as a translation's own installer: never run.
         r.headline = "The launcher does not run programs";
         r.lines.push_back(report.programs.front() + " is a program, such as an installer. The launcher never runs one.");
@@ -661,10 +708,19 @@ ResultText DescribeResult(const ImportReport& report, const EditionStatus before
     if (untranslated && !untranslatedShown)
         for (const std::string& note : report.notTranslations) r.lines.push_back(note + ".");
     if (report.written) r.lines.push_back(Files(report.written) + " put in place");
+    if (report.update20.written)
+        r.lines.push_back("EA's 2.0 update: " + Files(report.update20.written) + " of these made with it");
     if (report.alreadyThere) r.lines.push_back(Files(report.alreadyThere) + " already in place");
+    if (!report.update20.refused.empty()) {
+        const size_t shown = std::min<size_t>(report.update20.refused.size(), 3), rest = report.update20.refused.size() - shown;
+        std::string list;
+        for (size_t k = 0; k < shown; ++k) list += (k ? ", " : "") + report.update20.refused[k];
+        r.lines.push_back("EA's 2.0 update did not give the right file for " + list +
+                          (rest ? " and " + FormatCount(rest) + " more" : "") + " (not used)");
+    }
     if (filmNeeded && !damagedShown) r.lines.push_back(damagedLine);
     const size_t others = report.differentVersions.size() - (filmNeeded ? damaged.size() : 0);
-    if (others && !LooksLikeOlderPressing(report, before) && !firstRelease)
+    if (others && !LooksLikeOlderPressing(report, before) && (olderEdition < 0 || report.update20.known))
         r.lines.push_back(Files(others) + " of a different version (not used)");
     if (report.unknownFiles)
         r.lines.push_back(Files(report.unknownFiles) + " not part of either game (not used)");

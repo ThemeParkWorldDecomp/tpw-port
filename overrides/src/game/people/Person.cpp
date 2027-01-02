@@ -24,6 +24,8 @@
 #include "ThingMessages2.h"
 #include "ThingParts2.h"
 #include "ThingReceivers.h"
+// TPW_PORT_FIX mods gModSideshowEnjoyment | Mac: no such header | Port: include/SideshowEnjoyment.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "SideshowEnjoyment.h"
 #include "TPCamera.h"
 #include "TPCoaster.h"
 #include "TPEmbed.h"
@@ -635,6 +637,13 @@ inline uint32_t TenthByte(uint32_t x) { return static_cast<uint32_t>((static_cas
 
 }  // namespace
 
+// TPW_PORT_FIX mods SideshowIsGame | Mac: (none): a sideshow is always judged as a ride | Port: TPW_MOD_HOOK sideshow_enjoyment (gModSideshowEnjoyment, include/SideshowEnjoyment.h): says when the object is a sideshow to be judged as a game: with the mod on and not in the online game | Why: tpw-mods friendlier-sideshows, contributed by CornyDonkeh
+namespace {
+bool SideshowIsGame(const CObject* object) {
+    return gModSideshowEnjoyment && object->GetDBInfo()->mUIType == 2 && TheGameType().mType != kGameTypeOnline;
+}
+}  // namespace
+
 // 0x101185f8
 uint32_t CPerson::CalculateOptionScore(CObject* object) {
     uint8_t* self = Bytes(this);
@@ -714,6 +723,11 @@ uint32_t CPerson::CalculateOptionScore(CObject* object) {
     if (exDiff < 0) exDiff = 0;
     else if (exDiff > 0x32) exDiff = 0x32;
     int32_t exMatch = (0x32 - exDiff) * 2;
+    // TPW_PORT_FIX mods CPerson::CalculateOptionScore | Mac: a sideshow pulls a visitor by how near its excitement level is to what they like on rides | Port: TPW_MOD_HOOK sideshow_enjoyment (gModSideshowEnjoyment, include/SideshowEnjoyment.h; off, the original): its own level pulls every visitor, where that is more than the original's match | Why: tpw-mods friendlier-sideshows, contributed by CornyDonkeh
+    if (SideshowIsGame(object)) {
+        const int32_t pull = tpw::SideshowPull(static_cast<int32_t>(level & 0xffu));
+        if (pull > exMatch) exMatch = pull;
+    }
     uint32_t exWeight;
     if ((object->GetExcitementLevel(true) & 0xffu) == 0) exWeight = 0;
     else exWeight = static_cast<uint32_t>(Bal_2(28)) & 0xffff;
@@ -820,6 +834,8 @@ uint32_t CPerson::CalculateOptionScore(CObject* object) {
 // 0x10119068
 int32_t CPerson::ScoreOnCloserInspection(CObject* object) {
     if (object->IsDirty() != 0) return 100;
+    // TPW_PORT_FIX mods CPerson::ScoreOnCloserInspection | Mac: a visitor turns away at the queue of a sideshow too exciting or too dull for them, as at a ride's | Port: TPW_MOD_HOOK sideshow_enjoyment (gModSideshowEnjoyment, include/SideshowEnjoyment.h; off, the original): not at a sideshow's | Why: tpw-mods friendlier-sideshows, contributed by CornyDonkeh
+    if (SideshowIsGame(object)) return 0;
     int32_t preferred = GetPreferredExcitement();
     int32_t level = object->GetExcitementLevel(false);
     int32_t diff = (preferred & 0xff) - (level & 0xff);
@@ -1052,6 +1068,8 @@ void CPerson::ExtraExcitementEffects(const CObject* object) {
     } else if (diff < 0x28) {
         AddClamped(happy, gMainBalance.mValues[(0x2c - 8) / 4].mInteger);
     }
+    // TPW_PORT_FIX mods CPerson::ExtraExcitementEffects | Mac: a won sideshow makes the winner sick by its excitement level, as a ride does | Port: TPW_MOD_HOOK sideshow_enjoyment (gModSideshowEnjoyment, include/SideshowEnjoyment.h; off, the original): it does not; the winner's happiness above stays | Why: tpw-mods friendlier-sideshows, contributed by CornyDonkeh
+    if (SideshowIsGame(object)) return;
     int32_t divisor = gMainBalance.mValues[(0x30 - 8) / 4].mInteger;
     int32_t level = object->GetExcitementLevel(false) & 0xff;
     int32_t quotient = level / divisor;
@@ -1091,6 +1109,8 @@ bool CPerson::TooPricey(CObject* object) const {
     value = UDiv100(value);
     value = UDiv100(value * happyFactor);
 
+    // TPW_PORT_FIX mods CPerson::TooPricey | Mac: a sideshow is worth its cost and the average winnings to a visitor | Port: TPW_MOD_HOOK sideshow_enjoyment (gModSideshowEnjoyment, include/SideshowEnjoyment.h; off, the original): up to a quarter more, the longer the odds, while the prize is worth more than the price | Why: tpw-mods friendlier-sideshows, contributed by CornyDonkeh
+    if (SideshowIsGame(object)) value = tpw::SideshowWorth(value, static_cast<int32_t>(chance), prize, price);
     uint32_t opinion = (value - price) * 10 + 0x32;
     int32_t type = object->GetDBInfo()->mUIType;
     if (type == 2) {
@@ -1125,6 +1145,12 @@ void CPerson::EveryTimeMods(CObject* object) {
         } else if (kind > 0) {
             Fld_2<int32_t>(self, 0x1c8) = Fld_2<int32_t>(self, 0x1c8) + 1;
         }
+    }
+    // TPW_PORT_FIX mods CPerson::EveryTimeMods | Mac: a game at a sideshow gives nothing by itself | Port: TPW_MOD_HOOK sideshow_enjoyment (gModSideshowEnjoyment, include/SideshowEnjoyment.h; off, the original): it gives 3 to 9 happiness, won or lost, by its chance, prize and excitement level | Why: tpw-mods friendlier-sideshows, contributed by CornyDonkeh
+    if (SideshowIsGame(object)) {
+        AddClamped(Fld_2<float>(self, 0x19c),
+                   tpw::SideshowFun(object->GetExcitementLevel(false) & 0xff, object->GetChanceOfWinning() & 0xff,
+                                    static_cast<uint32_t>(object->GetPrizeValue()), static_cast<uint32_t>(object->GetPricePerUse())));
     }
     PayPricePerUseForObject(object);
     object->HadCustomer();
@@ -1395,7 +1421,13 @@ uint32_t AmountOf(int32_t amount) {
 }  // namespace
 
 // 0x1011b004
-void CPerson::LosingMods(CObject*) {
+// TPW_PORT_FIX mods CPerson::LosingMods | Mac: a loss takes the medium amount of happiness, 15 | Port: TPW_MOD_HOOK sideshow_enjoyment (gModSideshowEnjoyment, include/SideshowEnjoyment.h; off, the original): 6 | Why: tpw-mods friendlier-sideshows, contributed by CornyDonkeh
+void CPerson::LosingMods(CObject* object) {
+    if (SideshowIsGame(object)) {
+        CTRACE(2, "Person lost this sideshow :( \n");
+        AddClamped(At_2<float>(this, 0x19c), -tpw::kSideshowLoss);
+        return;
+    }
     CTRACE(2, "Person lost this sideshow :( \n");
     LowerHappiness(static_cast<Amount>(1));
 }

@@ -32,6 +32,12 @@ inline constexpr const char* kLanguageAskName = "Name it";
 inline constexpr const char* kLanguageNameError = "Cannot name the translation: ";
 inline constexpr const char* kLanguageSwitchNow = "Switch now";
 inline constexpr const char* kLanguageNotNow = "Not now";
+// The box about the last park the game did not open for a mod (held_park.h).
+inline constexpr const char* kHeldParkOne = "A park needs a mod that is off";
+inline constexpr const char* kHeldParkMore = "A park needs mods that are off";
+inline constexpr const char* kHeldParkCannot = "A park could not be opened";
+inline constexpr const char* kHeldParkKept = "The game did not open it. The park is kept as it was.";
+inline constexpr const char* kHeldParkOthers = "It also needs rides this copy of the game does not have.";
 inline constexpr const char* kLanguageSwitchError = "Cannot keep the language setting: ";
 // Starts the reason a dropped translation was not added (unofficial_language.h); the result screen's headline keys on it.
 inline constexpr const char* kLanguagePackRefused = "Language pack refused: ";
@@ -137,10 +143,16 @@ bool LooksLikeDisc(const assets::ImportReport& report);
 // (SlotStatus). Not the US Windows CD's first release (LooksLikeFirstRelease), which leaves the European folders partial too.
 bool LooksLikeOlderPressing(const assets::ImportReport& report, const assets::EditionStatus before[6]);
 // The US Windows CD's first release (1.0, ImportReport::firstRelease): the US Windows folder is left partial, with
-// files of another version, and the drop confirmed more of its files than of the European Windows folder's. The game
-// is played from the 2.0 files: the result says to install it on Windows, apply EA's official v2.0 patch and drop the
-// installed folder with the CD.
+// files of another version, and the drop confirmed more of its files than of the European Windows folder's.
 bool LooksLikeFirstRelease(const assets::ImportReport& report, const assets::EditionStatus before[6]);
+// A disc from before 2.0 (the US 1.0 and 1.1 discs, the older European ones: Update20Report::older, or the first
+// release), or the update dropped after it, that left its Windows edition partial: that edition's index in the six
+// statuses, else -1. The game is played from the 2.0 files: without EA's 2.0 update the result asks for it by name; with
+// it, it says what is still missing.
+int OlderThan20Edition(const assets::ImportReport& report, const assets::EditionStatus before[6]);
+// EA's 2.0 update dropped without the game: no disc came with it and no edition is ready. This is the decision
+// point for the update alone; other fixes and updates dropped alone are not its business.
+bool LooksLikeUpdateAlone(const assets::ImportReport& report);
 
 struct ResultText {
     std::string headline;

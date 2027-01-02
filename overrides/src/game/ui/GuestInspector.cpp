@@ -15,6 +15,7 @@
 #include "Text.h"
 #include "TrueTypeRender.h"
 #include "ThingReceivers.h"
+#include "ThingTable.h"
 #include "TPCamera.h"
 #include "UI_Base.h"
 #include "ui_main.h"
@@ -108,7 +109,7 @@ std::string Doing(const CThing* guest) {
     char16_t text[0x100] = {};
     if (state == kUsing) {
         const uint16_t index = Field<uint16_t>(guest, kRide);
-        void* const thing = index < kThingArraySize ? gThingArray[index].mThing : nullptr;
+        void* const thing = index < gThingTableLimit ? gThingArray[index].mThing : nullptr;
         if (thing == nullptr || static_cast<const CThing*>(thing)->mKind != 3) return {};
         char16_t name[0x40] = {};
         static_cast<CObject*>(thing)->GetUIName(name, 0x3f);

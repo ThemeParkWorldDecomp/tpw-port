@@ -50,6 +50,8 @@
 #include "RideDB.h"
 #include "rsse.h"
 #include "SamsUtilities_UVersion_Dtor_UVersion_2.h"
+// TPW_PORT_FIX thinglist gPortHeldPark | Mac: no such use | Port: include/SaveLoad.h, for the flag | Why: the fix's code in this file
+#include "SaveLoad.h"
 #include "Serialise.h"
 #include "tb_resource_system.h"
 #include "tb_resource_texture.h"
@@ -2093,6 +2095,7 @@ void ProcessUI() {
     if (UI_PostcardPending()) UI_ActuallyDoPostcard();
     UI_DispatchMessages(0x400);
     UI_DispatchDeferredMessages();
+    if (gPortHeldPark != 0) return; // TPW_PORT_FIX thinglist ProcessUI | Mac: none | Port: no frame is made for a park that is being left because a load in it was refused (gPortBadThingList) | Why: the panels ask the world's offices, which are gone; GAMESYSTEM_Tick leaves the park next
     // TPW_PORT_FIX androiduiscale ProcessUI | Mac: (none) | Port: on Android the open panels are fitted to the interface size once the frame's messages are handled (tpw::mobile::UpdateInterfaceScale, platform/android/interface_scale.cpp); elsewhere the call does nothing | Why: a panel opened during the frame is drawn and touched at the size it is shown; contributed by mario910 (tpw-port PR #135)
     tpw::mobile::UpdateInterfaceScale();
     UI_PostMessage(gUIRootWindow, 2, 0, 0);

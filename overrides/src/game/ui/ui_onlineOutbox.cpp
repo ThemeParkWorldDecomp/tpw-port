@@ -582,7 +582,8 @@ int32_t read_JPEG_fileChecked(char* path, uint8_t* pixels) {
     // TPW_PORT_FIX v5L48 read_JPEG_file | Mac: fopen(path) opens the colon path of the outbox mail's picture | Port: it opens the file the path names in the user or game folder (tpw::GamePathForReading) | Why: the host's fopen takes the colon path as one file name in the working directory
     FILE* file = fopen(tpw::GamePathForReading(path).c_str(), "rb");
     if (file == nullptr) {
-        fprintf(stderr, "can't open %s\n", path);   // the Mac's __files + 0xa8; gIfsWFiles is not a host FILE, the real fprintf faults on it
+        // TPW_PORT_FIX logprivacy read_JPEG_fileChecked | Mac: the line names the picture's path | Port: it says only that the picture is missing | Why: the line is in the log file players send in public, and the path holds the player's own folder and name
+        fprintf(stderr, "can't open the mail's picture\n");
         return 0;
     }
     struct {

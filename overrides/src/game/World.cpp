@@ -23,6 +23,8 @@
 #include "TPCamera.h"
 #include "LbFile.h"
 #include "LbSCBack.h"
+// TPW_PORT_FIX mods gModLargeCrowds | Mac: no such header | Port: include/LargeCrowds.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "LargeCrowds.h"
 #include "LevelInit2.h"
 #include "m3d2.h"
 #include "MainBalance.h"
@@ -37,6 +39,8 @@
 #include "ppc_math.h"
 #include "RideDB.h"
 #include "rsse.h"
+// TPW_PORT_FIX thinglist gPortBadThingList | Mac: no such use | Port: include/SaveLoad.h, for the flag | Why: the fix's code in this file
+#include "SaveLoad.h"
 #include "Serialise.h"
 #include "StaffDB.h"
 #include "tb_hfield.h"
@@ -558,24 +562,29 @@ bool CWorld::AllocateThingHeap() {
 // entries 1 to 0x27fe chain to their successor; entry 0x27ff ends the free chain. Every word of every entry is written; the loop
 // counter is unsigned (cmplwi). The used list starts empty and the free list at entry 1.
 void CWorld::InitThingHeap() {
+    // TPW_PORT_FIX mods CWorld::InitThingHeap | Mac: the table has 0x2800 entries | Port: TPW_MOD_HOOK large_crowds: gThingTableLimit of them (include/ThingTable.h): kThingArrayLarge in an offline park with the mod on, else 0x2800 | Why: tpw-mods large-crowds: 10,000 visitors need a larger table; the online game keeps the original's
+    gThingTableLimit = tpw::LargeThingTableWanted() ? kThingArrayLarge : kThingArraySize;
+    const uint32_t lastEntry = static_cast<uint32_t>(gThingTableLimit) - 1;
     CThingArrayEntry* const table = gThingArray;
     table[0].mNextFree = nullptr;
     table[0].mNextUsed = nullptr;
     table[0].mPrevUsed = nullptr;
     table[0].mThing = nullptr;
     table[0].mF04[0] = 0;
-    for (uint32_t i = 1; i < 0x27ff; ++i) {
+    for (uint32_t i = 1; i < lastEntry; ++i) {
         table[i].mNextFree = &table[i + 1];
         table[i].mNextUsed = nullptr;
         table[i].mPrevUsed = nullptr;
         table[i].mThing = nullptr;
         table[i].mF04[0] = i;
     }
-    table[0x27ff].mNextFree = nullptr;
-    table[0x27ff].mNextUsed = nullptr;
-    table[0x27ff].mPrevUsed = nullptr;
-    table[0x27ff].mThing = nullptr;
-    table[0x27ff].mF04[0] = 0x27ff;
+    table[lastEntry].mNextFree = nullptr;
+    table[lastEntry].mNextUsed = nullptr;
+    table[lastEntry].mPrevUsed = nullptr;
+    table[lastEntry].mThing = nullptr;
+    table[lastEntry].mF04[0] = lastEntry;
+    // TPW_PORT_FIX mods CWorld::InitThingHeap | Mac: none | Port: TPW_MOD_HOOK large_crowds: the entries past the ones in use name nothing, whatever the park before had there | Why: tpw-mods large-crowds: an online park can follow a large one
+    for (uint32_t i = lastEntry + 1; i < static_cast<uint32_t>(kThingArrayLarge); ++i) table[i] = CThingArrayEntry{};
     gUsedThingHead = nullptr;
     gFreeThingHead = &table[1];
 }
@@ -813,6 +822,8 @@ void CWorld::PopulatePark() {
         SetParkOpenOrClosed(1, 0);
         return;
     }
+    // TPW_PORT_FIX mods CWorld::PopulatePark | Mac: a person on every path cell | Port: TPW_MOD_HOOK large_crowds: with the mod on, no more of them than the park has room for (tpw::LargeCrowdsRoom) | Why: tpw-mods large-crowds: a park takes 10,000 visitors and no more
+    int32_t room = tpw::LargeCrowdsInPlay() ? tpw::LargeCrowdsRoom() : INT32_MAX;
     for (int32_t x = 0; x < 0x80; ++x) {
         for (int32_t y = 0; y < 0x80; ++y) {
             if (CMap::IsXYValid(x, y) == 0) continue;
@@ -822,6 +833,7 @@ void CWorld::PopulatePark() {
                 if ((NextRand(mStartTime) & 1) == 0) MakeThing_2<CMechanic>(0x218, MapId{cell});
                 else MakeThing_2<CHandyman>(0x218, MapId{cell});
             } else if (c.IsPath() != 0) {
+                if (room-- <= 0) return;   // mods: see above
                 MakeThing_2<CPerson>(0x22c, MapId{cell});
             }
         }
@@ -1051,11 +1063,21 @@ int32_t CWorld::Load(void* file) {
     // (0 for the last) and the kind. The entry's index doubles as the thing's id.
     uint32_t head = 0;
     if (LOADVAR<uint32_t>(file, &head, "Used Thing Head", 0) != 0) return 0;   // 0x615
+    // TPW_PORT_FIX thinglist CWorld::Load | Mac: the head's number and each next one index the table unchecked | Port: one past the entries in use fails the load (gPortBadThingList) | Why: a damaged park, or one with more things than this game's table, was read and written past the table's end
+    if (head >= static_cast<uint32_t>(gThingTableLimit)) {
+        gPortBadThingList = true;
+        return 0;
+    }
     gUsedThingHead = &gThingArray[head];
     CThingArrayEntry* previous = nullptr;
     for (CThingArrayEntry* entry = gUsedThingHead; entry != nullptr; previous = entry, entry = entry->mNextUsed) {
         uint32_t next = 0;
         if (LOADVAR<uint32_t>(file, &next, "Used Thing Next", 0) != 0) return 0;   // 0x625
+        // TPW_PORT_FIX thinglist CWorld::Load | Mac: none | Port: the next number likewise | Why: see the head's, above
+        if (next >= static_cast<uint32_t>(gThingTableLimit)) {
+            gPortBadThingList = true;
+            return 0;
+        }
         entry->mNextUsed = next == 0 ? nullptr : &gThingArray[next];
         entry->mPrevUsed = previous;
         entry->mNextFree = nullptr;
@@ -1178,7 +1200,9 @@ int32_t CWorld::Load(void* file) {
 // written when no entry is free.
 void CWorld::ReconstructFreeList() {
     uint32_t last = 0xffffffffu;
-    for (uint32_t i = 1; i < 0x2800; ++i) {
+    // TPW_PORT_FIX mods CWorld::ReconstructFreeList | Mac: 0x2800 entries | Port: TPW_MOD_HOOK large_crowds: gThingTableLimit | Why: see CWorld::InitThingHeap
+    const uint32_t entries = static_cast<uint32_t>(gThingTableLimit);
+    for (uint32_t i = 1; i < entries; ++i) {
         gThingArray[i].mNextFree = nullptr;
         if (gThingArray[i].mThing == nullptr) {
             if (last == 0xffffffffu) gFreeThingHead = &gThingArray[i];

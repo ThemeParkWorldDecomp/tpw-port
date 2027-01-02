@@ -32,6 +32,7 @@
 #include <mutex>
 #include <string>
 
+#include "device_name.h"
 #include "platform.h"
 
 namespace tpw {
@@ -86,7 +87,7 @@ void LogDevice(SDL_AudioDeviceID device, uint32_t rate) {
     int frames = 0;
     if (SDL_GetAudioDeviceFormat(device, &actual, &frames)) {
         tpw::Log("sound: %s, %d Hz, %d channels, %d frames per buffer, streams of 16-bit stereo at %u Hz",
-                 SDL_GetAudioDeviceName(device), actual.freq, actual.channels, frames, rate);
+                 tpw::DeviceNameForLog(SDL_GetAudioDeviceName(device)).c_str(), actual.freq, actual.channels, frames, rate);
     }
 }
 

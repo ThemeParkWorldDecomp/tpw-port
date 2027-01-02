@@ -19,10 +19,14 @@
 #include "CVariableTime.h"
 #include "Debug.h"
 #include "FS_MasterSave.h"
+// TPW_PORT_FIX mods RefreshSavedCapacities | Mac: not included here | Port: include/FS_Online.h for TheGameType | Why: the fix's code in this file leaves an online game's park alone
+#include "FS_Online.h"
 #include "GameSys.h"
 #include "HFieldTextures.h"
 #include "HLSprite.h"
 #include "InterfaceFontWrapper.h"
+// TPW_PORT_FIX mods kLargeCrowdsRideNumber | Mac: no such header | Port: include/LargeCrowds.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "LargeCrowds.h"
 #include "LbFile.h"
 #include "LbTime.h"
 #include "LevelSystems.h"
@@ -42,8 +46,12 @@
 #include "rsse.h"
 #include "SaveLegalText.inc"
 #include "SaveLoad.h"
+// TPW_PORT_FIX mods gModRefreshSavedCapacities | Mac: no such header | Port: include/SavedCapacities.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "SavedCapacities.h"
 // TPW_PORT_FIX rideloadskip SkippedTimeControls | Mac: no such header | Port: include/SavedRideTypes.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "SavedRideTypes.h"
+// TPW_PORT_FIX savedmods Write | Mac: no such header | Port: include/SavedMods.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "SavedMods.h"
 #include "Serialise.h"
 #include "SkyObjects.h"
 #include "TbError.h"
@@ -324,6 +332,8 @@ int32_t CSaveLoad::Save(const char* path, CSaveLoadHeader* header, LoadType type
         mError = kErrorMemoryWrite;
         return 0;
     }
+    // TPW_PORT_FIX mods CSaveLoad::Save | Mac: none: no park has more things than the table | Port: TPW_MOD_HOOK large_crowds: a park of the player's (not one published online, which holds no things) with a thing past the original's table is marked in its ride record | Why: tpw-mods large-crowds: see kLargeCrowdsRideNumber in LargeCrowds.h; any other park saves as it always did
+    tpw::gLargeCrowdsMark = type != kLoadOnline && tpw::ThingsPastOriginalTable();
     if (SaveHeader(handle, header) == 0) {
         GAME_ASSERTMSG(0, "Save Header FAILED!");
         LbFile_Close(handle);
@@ -479,6 +489,8 @@ int32_t CSaveLoad::Load(const char* path, CSaveLoadHeader* header, LoadType type
     // TPW_PORT_FIX heldpark CSaveLoad::Load | Mac: none | Port: forgets the rides a park loaded before lacked | Why: gPortMissingRides names this load's
     std::memset(gPortMissingRides, 0, sizeof gPortMissingRides);
     gPortMissingRideType = 0;
+    savedmods::gMissing.clear(); // and the mods it needed (the port's fix savedmods, include/SavedMods.h)
+    gPortBadThingList = false;   // (thinglist: include/SaveLoad.h)
     bfl::FileSystem::CDiscFile file;
     const bool opened = file.Open(path, 0x80000000).Succeeded();
     if (opened != (gSaveLoadOpenTestWord == 0)) {
@@ -533,7 +545,7 @@ int32_t CSaveLoad::Load(const char* path, CSaveLoadHeader* header, LoadType type
     file.Close();
     // TPW_PORT_FIX truncsave CSaveLoad::Load | Mac: reads the block's 0x1c byte header however few bytes are left | Port: a file with less than a block header left fails as a block that is not one does (6), with a line in the log | Why: a save cut short (the game closed while it saved) had its block header read past the bytes read
     if (static_cast<uint32_t>(remaining) < sizeof(ZLibCompHeader)) {
-        std::fprintf(stderr, "port: %s is cut short or damaged; it was not loaded\n", path);
+        std::fprintf(stderr, "port: the park is cut short or damaged; it was not loaded\n");
         TemporaryAllocator().Free(packed);
         mError = kErrorEmptyOrBad;
         return 0;
@@ -554,7 +566,7 @@ int32_t CSaveLoad::Load(const char* path, CSaveLoadHeader* header, LoadType type
     // TPW_PORT_FIX parkload CSaveLoad::Load | Mac: unpacks with zlib told the input is 0xc0000000 bytes long, and goes on whatever the unpacking answers | Port: unpacks only the bytes read into exactly the declared size (LbZLib_PortMemDecompressChecked), and a block that does not unpack so fails the load (6) | Why: a damaged or crafted park (a downloaded one) was inflated past its buffer, or loaded half unpacked
     if (LbZLib_PortMemDecompressChecked(packed, static_cast<uint32_t>(remaining), unpacked, unpackedSize) != unpackedSize) {
         TemporaryAllocator().Free(packed);
-        std::fprintf(stderr, "port: %s is cut short or damaged; it was not loaded\n", path); // TPW_PORT_FIX truncsave (the line in the log)
+        std::fprintf(stderr, "port: the park is cut short or damaged; it was not loaded\n"); // TPW_PORT_FIX truncsave (the line in the log)
         TemporaryAllocator().Free(unpacked);
         mError = kErrorEmptyOrBad;
         return 0;
@@ -562,12 +574,12 @@ int32_t CSaveLoad::Load(const char* path, CSaveLoadHeader* header, LoadType type
     TemporaryAllocator().Free(packed);
     // TPW_PORT_FIX v5L27 CSaveLoad::Load | Mac: reads every park in the current format | Port: notes a park an early port build wrote, for the readers of its modules | Why: see gPortEarlySave in SaveLoad.h
     gPortEarlySave = PortIsEarlySave(unpacked, unpackedSize);
-    if (gPortEarlySave) std::fprintf(stderr, "port: %s was written by an early port build; reading it in that format\n", path);
+    if (gPortEarlySave) std::fprintf(stderr, "port: the park was written by an early port build; reading it in that format\n");
     // TPW_PORT_FIX heldpark CSaveLoad::Load | Mac: reads the modules of a park whose ride records need a ride type the game has not got, and faults restoring the track rides' cars | Port: such a park is refused before any module is read, as LoadHeader refuses one whose ride record needs a missing ride (kErrorMissingRides; the player is told, and a park the player is put in is held) | Why: see gPortMissingRideType in SaveLoad.h
     if (type != kLoadOnline) {
         const savedrides::Missing missing = PortMissingSavedRideType(unpacked, unpackedSize);
         if (missing.type != 0) {
-            std::fprintf(stderr, "port: %s needs ride type %u (ride %u), which this game has not got; it was not loaded\n", path,
+            std::fprintf(stderr, "port: the park needs ride type %u (ride %u), which this game has not got; it was not loaded\n",
                          missing.type, missing.slot);
             gPortMissingRideType = missing.type;
             gPortEarlySave = false;
@@ -601,6 +613,15 @@ int32_t CSaveLoad::Load(const char* path, CSaveLoadHeader* header, LoadType type
     gPortEarlySave = false;
     file.Close();
     memory.Close();
+    // TPW_PORT_FIX thinglist CSaveLoad::Load | Mac: none | Port: a park refused for its list of things leaves a world with no things in it and nobody subscribed to messages, and nothing is set up from it; the park is held, so the game goes back to the menu | Why: the list was linked only up to the number that is past the table, so the park's offices and most of its people are missing
+    if (gPortBadThingList) {
+        std::fprintf(stderr, "port: the park names a thing past the %d this game has room for; it was not loaded\n", static_cast<int>(gThingTableLimit));
+        gGameWorld->InitThingHeap();
+        if (gMessageCentre != nullptr)
+            for (CSubscriptionHeader& header : gMessageCentre->mSubscriptions) header.mTree.clear();
+        mError = kErrorEmptyOrBad;
+        return 0;
+    }
     if (type != kLoadOnline) PostLoadOperations();
     if (loaded == 0) {
         GAME_ASSERTMSG(0, "Loading failed.  System state now (possibly) inconsistent.");
@@ -1363,6 +1384,33 @@ void RepairTpiSpecialRides() {
 }
 }  // namespace
 
+namespace tpw {
+// TPW_PORT_FIX mods RefreshSavedCapacities | Mac: no such pass | Port: TPW_MOD_HOOK refresh_saved_capacities (gModRefreshSavedCapacities, include/SavedCapacities.h): each placed shop, sideshow and toilet (a feature that relieves visitors) whose saved capacity is below what one placed today starts with (tpw::StartingCapacity, from its record) is given that through CObject::SetOperatingCapacity, as its constructor gives it; nothing is lowered, and in an online game nothing is done | Why: see CSaveLoad::PostLoadOperations, below
+int32_t RefreshSavedCapacities() {
+    if (!gModRefreshSavedCapacities || TheGameType().mType == kGameTypeOnline) return 0;
+    int32_t raised = 0;
+    for (CThingArrayEntry* entry = gUsedThingHead; entry != nullptr; entry = entry->mNextUsed) {
+        CThing* thing = static_cast<CThing*>(entry->mThing);
+        if (thing == nullptr || thing->mDead != 0 || thing->mKind != 3) continue;
+        CObject* object = reinterpret_cast<CObject*>(thing);
+        const RideInfo* info = object->GetDBInfo();
+        if (info == nullptr) continue;
+        const bool toilet = info->mUIType == kUIObjFeature && info->Value(kRideSlot_ProvidesRelief).mInteger != 0;
+        if (info->mUIType != kUIObjShop && info->mUIType != kUIObjSideshow && !toilet) continue;
+        const int32_t capacity = StartingCapacity(info->Value(kRideSlot_Upgrades_InitCapacity).mInteger,
+                                                  info->Value(kRideSlot_MinCapacity).mInteger,
+                                                  info->Value(kRideSlot_MaxCapacity).mInteger);
+        if (capacity <= object->mF59) continue;
+        object->SetOperatingCapacity(static_cast<uint8_t>(capacity));
+        ++raised;
+    }
+    if (raised != 0) {
+        SamsUtilities::UDebug("port: %d shops, toilets and sideshows raised to today's starting capacity", static_cast<int>(raised));
+    }
+    return raised;
+}
+}  // namespace tpw
+
 // Rebuilds what the engine holds after a park is read. The particle system is low spec when the current detail is 0.
 void CSaveLoad::PostLoadOperations() {
     // TPW_PORT_FIX mods CSaveLoad::PostLoadOperations | Mac: no such pass | Port: TPW_MOD_HOOK tpi_worlds, establish a purchased tunnel roof's live heights before saved rides and features rebuild, without changing the original quad mask used by the walkway repair; open its cells after that repair below | Why: a feature saved on the new roof must rebuild at roof height, while old floor paths must still be recognised as footbridge cells
@@ -1400,6 +1448,8 @@ void CSaveLoad::PostLoadOperations() {
     RepairTpiOutsideFeatures();
     // TPW_PORT_FIX mods CSaveLoad::PostLoadOperations | Mac: (none: a ride keeps the remaining life it saved) | Port: TPW_MOD_HOOK tpi_worlds: in one of the mod's worlds, each placed ride that no longer wears (its record's WearRate 0 at its level) and is not condemned gets its remaining life back to 100 (RepairTpiSpecialRides, include/TpiSaveRepair.h) | Why: the mod's converter 28 gives Theme Park Inc's special rides (Info.IsSpecial, which Theme Park Inc never wears out, as they cannot be rebuilt) WearRate 0, but a park keeps each ride's worn life, and one saved with no life left would still be condemned at its next breakdown (Addable13, Discord, 0.5.6); off, or an original world, a park loads as it was saved
     RepairTpiSpecialRides();
+    // TPW_PORT_FIX mods CSaveLoad::PostLoadOperations | Mac: (none: a park keeps the capacities it saved) | Port: TPW_MOD_HOOK refresh_saved_capacities (gModRefreshSavedCapacities, include/SavedCapacities.h; off, the original): the park's shops, toilets and sideshows below today's starting capacity are raised to it (tpw::RefreshSavedCapacities); a second load changes nothing more | Why: tpw-mods refresh-saved-capacities, contributed by CornyDonkeh
+    tpw::RefreshSavedCapacities();
     // TPW_PORT_FIX mods CSaveLoad::PostLoadOperations | Mac: (none: a park keeps the land it saved) | Port: TPW_MOD_HOOK tpi_worlds: in one of the mod's worlds, the gate ground a new park now owns (tpw::TpiOwnGateGround, include/TpiGateBuild.h) is the park's: only flag 0x40 is cleared, only on those cells, so a second load changes nothing | Why: a park saved before this fix kept that ground unowned beside Theme Park Inc's gate (Piro, Discord, 0.6.0); off, or an original world, a park loads as it was saved
     tpw::TpiOwnGateGround(gGameWorld->mMapCells, gHoardingLeft, gHoardingRight, gHoardingBottom);
     // TPW_PORT_FIX flyzoneload CSaveLoad::PostLoadOperations | Mac: (none: the fence extents stay the level's start fence's, LLCC_BuildHoardingDB being their only writer, and GAMESYSTEM_Tick's FLY_SetFlyZone overwrites the saved fly zone with them every 32 ticks) | Port: once the fence's cells are back (after the TPI Worlds mod's fence repair), its extents are those of a read-only walk of the loaded fence, or, when it does not close, of the saved fly zone (tpw::RecalculateHoardingExtents, src/game/park/LLCellRide.cpp); a new park and a land purchase are as before | Why: a flying tour (Jurassic Tours, the SimCoaster/TPI mod's Flying Pelican) based on land bought after the level's start was outside the fly zone after a load and flew diagonally off the map for its ride time, then as long again back (Addable13); Theme Park World and the TPI Worlds mod's worlds alike
@@ -1632,6 +1682,13 @@ int32_t CSaveLoad::LoadModules(bfl::FileSystem::CFile& file, LoadType type) {
     return 1;
 }
 
+// TPW_PORT_FIX savedmods ParkHasRideType | Mac: none | Port: whether the park in play has a ride, shop, sideshow or feature whose type number is in first to last | Why: a park with a mod's things in it needs the mod (savedmods::Entries)
+static bool ParkHasRideType(uint32_t first, uint32_t last) {
+    for (uint32_t ride = 1; ride < kMaxRideInstances; ++ride)
+        if (gRideAnimSets[ride] != nullptr && gRideAnimSets[ride]->mFF8 >= first && gRideAnimSets[ride]->mFF8 <= last) return true;
+    return false;
+}
+
 // Writes what LoadHeader reads, after the version word: the language byte, the legal text (0x500 bytes, little endian UTF-16, of the
 // language the text system names), the 0x100-byte ride record (gParkRequiredRides in its first 0x20 bytes), the key word as it is in
 // memory (the file holds the bytes 01 22 19 85), the flag word (little endian 1 when a header is given) and the header (Serialise
@@ -1675,6 +1732,11 @@ int32_t CSaveLoad::SaveHeader(void* file, CSaveLoadHeader* header) {
     uint8_t rides[0x100];
     std::memset(rides, 0, 0x100);
     std::memcpy(rides, gParkRequiredRides, 0x20);
+    // TPW_PORT_FIX mods CSaveLoad::SaveHeader | Mac: none | Port: TPW_MOD_HOOK large_crowds: the mark of a park with more things than the original's table, in the file alone | Why: see CSaveLoad::Save, above
+    if (tpw::gLargeCrowdsMark) rides[tpw::kLargeCrowdsMarkByte] |= tpw::kLargeCrowdsMarkBit;
+    // TPW_PORT_FIX savedmods CSaveLoad::SaveHeader | Mac: the record's other 0xe0 bytes are zeros | Port: with a mod on, a player's own park has there which mods it was made with (include/SavedMods.h); a park with a header, the one made to be published, never has | Why: a park refused for a missing mod can name it; the online server takes only zeros there
+    // (after every bit of the first 0x20 bytes is set: a mod whose ride number is among them is one the park needs)
+    if (header == nullptr) savedmods::Write(rides, savedmods::Entries(savedmods::gMods, rides, ParkHasRideType));
     if (!LbFile_Write(file, rides, 0x100, &written).Succeeded() || written != 0x100) return 0;
 
     // (the key goes out as the Mac holds it, most significant byte first)
@@ -1753,12 +1815,30 @@ int32_t CSaveLoad::LoadHeader(bfl::FileSystem::CFile& file, LoadType type, CSave
 
     char rides[0x100];
     if (!LbFile_Read(handle, rides, 0x100, &count).Succeeded() || count != 0x100) return 0;
+    // TPW_PORT_FIX savedmods CSaveLoad::LoadHeader | Mac: the record's other 0xe0 bytes are not looked at | Port: the mods a player's own park was made with are read there; a park that needs one that is not on is refused as one whose rides are missing is (below) | Why: the player is told which mods (PortTellMissingRides); a record that is damaged or of a later format changes nothing
+    if (type == kLoadPark && savedmods::gModsKnown) {
+        savedmods::Record record;
+        const savedmods::Found found = savedmods::Read(reinterpret_cast<const uint8_t*>(rides), record);
+        if (found == savedmods::Found::kDamaged || found == savedmods::Found::kNewer)
+            std::fprintf(stderr, "port: the park's list of mods is %s; the park is judged by its rides\n",
+                         found == savedmods::Found::kNewer ? "of a later version" : "damaged");
+        for (const std::string& line : savedmods::Lines(record, savedmods::gMods)) std::fprintf(stderr, "port: %s\n", line.c_str());
+        savedmods::gMissing = savedmods::NotOn(record, savedmods::gMods);
+    }
+    // TPW_PORT_FIX mods CSaveLoad::LoadHeader | Mac: none | Port: TPW_MOD_HOOK large_crowds: where the park would get the larger table, the mark of one that needs it is met and taken off; anywhere else it stays, a ride no game has, so the park is refused and kept (heldpark) | Why: tpw-mods large-crowds: see kLargeCrowdsRideNumber in LargeCrowds.h
+    if (type != kLoadOnline && tpw::LargeThingTableWanted())
+        rides[tpw::kLargeCrowdsMarkByte] = static_cast<char>(static_cast<uint8_t>(rides[tpw::kLargeCrowdsMarkByte]) & ~tpw::kLargeCrowdsMarkBit);
     // (the world is only the receiver of the call: the function never reads it)
     if (gGameWorld->DoIHaveTheseRides(rides, type == kLoadPark ? 1 : 0) == 0) {
         // TPW_PORT_FIX heldpark CSaveLoad::LoadHeader | Mac: none | Port: keeps the rides the park needs that the database has not got (DoIHaveTheseRides has built gRidesOwned whole before it answers) | Why: the player is told which (PortTellMissingRides)
         if (type != kLoadHeaderOnly)
             for (size_t i = 0; i < sizeof gPortMissingRides; ++i)
                 gPortMissingRides[i] = static_cast<uint8_t>(static_cast<uint8_t>(rides[i]) & ~gRidesOwned[i]);
+        mError = kErrorMissingRides;
+        return 0;
+    }
+    // TPW_PORT_FIX savedmods CSaveLoad::LoadHeader | Mac: none | Port: every ride is there, and a mod the park needs is not on | Why: see above
+    if (!savedmods::gMissing.empty()) {
         mError = kErrorMissingRides;
         return 0;
     }

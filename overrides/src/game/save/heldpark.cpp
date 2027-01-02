@@ -5,6 +5,7 @@
 
 #include "FS_Online.h"
 #include "platform/missing_rides.h"
+#include "SavedMods.h"
 #include "SaveLoad.h"
 #include "TbITable.h"
 #include "TbResource.h"
@@ -46,7 +47,14 @@ TbITable* MessageTable(const std::string& text) {
 
 // TPW_PORT_FIX heldpark PortTellMissingRides | Mac: (none): nothing says a park needs rides the game has not got | Port: the game's error dialog names them (MissingRidesText) and, for a park the player is put in, holds it until GAMESYSTEM_Tick has left it | Why: the player knows why the park did not load and what to turn on
 void PortTellMissingRides(int32_t place, bool hold) {
-    const std::string text = tpw::MissingRidesText(gPortMissingRides, static_cast<tpw::MissingRidesPlace>(place), gPortMissingRideType);
+    // The port's fix savedmods: a park whose record of mods (include/SavedMods.h) names the ones it needs is told by them,
+    // and the launcher is told what any refused park needs; the rides' numbers are a guess that stays for the parks
+    // without a record.
+    const savedmods::Refused refused = savedmods::WhatIsMissing(savedmods::gMissing, savedmods::gMods, gPortMissingRides, gPortMissingRideType);
+    const std::string text = gPortBadThingList || savedmods::gMissing.empty()
+        ? tpw::MissingRidesText(gPortMissingRides, static_cast<tpw::MissingRidesPlace>(place), gPortMissingRideType, gPortBadThingList)
+        : tpw::MissingModsText(refused, static_cast<tpw::MissingRidesPlace>(place));
+    if (savedmods::gTellRefused != nullptr) savedmods::gTellRefused(refused);
     std::fprintf(stderr, "port: %s%s\n", hold ? "park held: " : "park not loaded: ", text.c_str());
     if (hold) gPortHeldPark = 1;
     AddUIError(0, MessageTable(text));

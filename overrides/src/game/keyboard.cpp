@@ -29,6 +29,8 @@
 #include "intrface.h"
 #include "keyboard.h"
 #include "keytable_actions.h"
+// TPW_PORT_FIX mods gModLargeCrowds | Mac: no such header | Port: include/LargeCrowds.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "LargeCrowds.h"
 #include "LbFile.h"
 #include "LbSCBack.h"
 #include "LLCellSystem.h"
@@ -81,6 +83,7 @@
 #include "World.h"
 #include "WorldSavvy.h"
 #include "WorldThings.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -564,6 +567,8 @@ void MakeStaff(uint32_t size) {
 // 0x1014dbf4 (136 bytes)
 int32_t spawn_person() {
     if (gGameWorld->ParkGates_GetStatus() == 1) {
+        // TPW_PORT_FIX mods spawn_person | Mac: the person is always made | Port: TPW_MOD_HOOK large_crowds: with the mod on, not in a park with all the visitors it takes (include/LargeCrowds.h) | Why: tpw-mods large-crowds: a park takes 10,000 visitors and no more
+        if (tpw::LargeCrowdsInPlay() && tpw::LargeCrowdsRoom() == 0) return 1;
         void* memory = keyaction_callee::OperatorNew(0x22c);
         if (memory) {
             CellTag cell = CurrentCell();
@@ -578,7 +583,9 @@ int32_t spawn_person() {
 // 0x1014dca0 (176 bytes)
 int32_t spawn_five_persons() {
     if (gGameWorld->ParkGates_GetStatus() == 1) {
-        for (int32_t i = 0; i < 5; i++) {
+        // TPW_PORT_FIX mods spawn_five_persons | Mac: always five | Port: TPW_MOD_HOOK large_crowds: with the mod on, no more than there is room for | Why: see spawn_person
+        const int32_t people = tpw::LargeCrowdsInPlay() ? std::min(5, tpw::LargeCrowdsRoom()) : 5;
+        for (int32_t i = 0; i < people; i++) {
             void* memory = keyaction_callee::OperatorNew(0x22c);
             if (memory) {
                 CellTag cell = CurrentCell();

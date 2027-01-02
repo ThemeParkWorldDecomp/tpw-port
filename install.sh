@@ -119,18 +119,19 @@
 # World.app" (the European game), beside the launcher's own "STP:TPW Launcher.app" there, so that the Dock, Cmd-Tab,
 # Force Quit and Activity Monitor name the game being played, with the game's icon. Each is small: the launcher's
 # program hard-linked under the game's name, an Info.plist and the icon. This script never writes them; it moves them
-# with DIR/build to DIR/build-prev at a switch and deletes them with it (remove_own). The themepark command's running
-# check and the switch's wait see a game running from one, as they see the launcher (the same program under another
-# path).
+# with DIR/build to DIR/build-prev at a switch and deletes them there at once (remove_old_apps): macOS follows an
+# application that moved, so the Dock or Spotlight could open the old launcher from build-prev. The themepark command's
+# running check and the switch's wait see a game running from one, as they see the launcher (the same program under
+# another path).
 #
 # SAFETY. No sudo on a Mac, nothing written outside DIR but that one marked line, the application STP/TPW Launcher in
 # /Applications (or ~/Applications) and, when missing, the folder DIR is in (the default's ~/Applications); the launcher
 # is started at the end, from DIR/build. The only folders an install or update deletes are DIR/build-next and
 # DIR/build-prev (with the application bundles the launcher kept inside: its own STP:TPW Launcher.app and the games'
-# Sim Theme Park.app and Theme Park World.app), by remove_own below, which refuses any other name, an odd install folder
-# and a link, and the scratch folder of the application's icon (mktemp's). --uninstall deletes what UNINSTALLING says
-# and nothing else. Nothing is installed on the Mac: Apple's Command Line Tools must be there already, and the build
-# fetches a CMake into its own folder when needed.
+# Sim Theme Park.app and Theme Park World.app), by remove_own and remove_old_apps below, which refuse any other name, an
+# odd install folder and a link, and the scratch folder of the application's icon (mktemp's). --uninstall deletes what
+# UNINSTALLING says and nothing else. Nothing is installed on the Mac: Apple's Command Line Tools must be there
+# already, and the build fetches a CMake into its own folder when needed.
 #
 # UNINSTALLING. `themepark uninstall`, or `--uninstall` (with --dir DIR, or the default folder, or the install the
 # application or the menu entry starts) for an install whose command is gone, removes what this script made and nothing
@@ -169,10 +170,12 @@
 # Test hooks (for the maintainers' tests, not for players): TPW_INSTALL_REPO replaces the repository URL,
 # TPW_INSTALL_HOME the folder that holds .zprofile and .bash_profile (on Linux .profile, .bashrc and the others),
 # TPW_INSTALL_APPS the folder the application goes in (in place of /Applications and the fallback; on Linux the folder
-# of the menu entry, with the icon in the icons folder beside it), and TPW_INSTALL_STUB=1 puts a stand-in launcher in
+# of the menu entry, with the icon in the icons folder beside it; on a Mac it is Applications in TPW_INSTALL_HOME when
+# only that is set, never /Applications), and TPW_INSTALL_STUB=1 puts a stand-in launcher in
 # place of the download and the build (the installer's CI tests the themepark command with it), of version
 # TPW_INSTALL_STUB_VERSION when set (a newer one stands in for a new release). TPW_INSTALL_SCRUB=FILE runs only the log
-# scrubber (devtools/test_install_log_scrub.sh), TPW_INSTALL_HOSTNAME stands in for this computer's name there.
+# scrubber (devtools/test_install_log_scrub.sh), TPW_INSTALL_HOSTNAME and
+# TPW_INSTALL_PERSON stand in for this computer's and the person's name there.
 # TPW_INSTALL_PACKAGES=skip leaves out Linux's package step (the stand-in and the installer CI's fake builds need none;
 # TPW_INSTALL_STUB=1 leaves it out too). TPW_INSTALL_ANSWERS="y|n|" answers --uninstall's questions in place of the
 # terminal, one answer (ending with |) per question; set but empty, or used up, it is as if there were no terminal.
@@ -298,6 +301,7 @@ disarm_traps() {
 # launcher that is still in DIR/build again (it closed by itself, so the player would be left with none), which says why
 # from switch-failed.txt. It switches nothing without another press of its button, so this cannot go round.
 REOPEN=0
+SWITCHING=0   # 1 while a switch may have no DIR/build (do_swap)
 
 die() {
     disarm_traps
@@ -336,6 +340,7 @@ stopped() {
     fi
     disarm_traps
     REOPEN=0   # ended from outside (the computer shutting down, say): nothing is opened
+    put_back
     if [ "$UI" = tty ]; then
         stop_children
         ui_stopped
@@ -952,20 +957,32 @@ ui_stopped() {
 }
 
 # Ends everything this script started that still runs (a download, the build with its compilers): the updater stops
-# only the script itself, and Ctrl+C reaches only the commands in the foreground.
+# only the script itself, and Ctrl+C reaches only the commands in the foreground. Each is held still first, and the list
+# made again until nothing new is on it: a program started after the list was made would live on, and the log's filter
+# could then print make's last words after the RESULT line.
 # shellcheck disable=SC2329  # called by stopped
 stop_children() {
-    kids=$(ps -A -o pid= -o ppid= 2>/dev/null | awk -v top="$$" '
-        { parent[$1] = $2 }
-        END {
-            do {
-                n = 0
-                for (p in parent) if (!(p in mine) && (parent[p] == top || parent[p] in mine)) { mine[p] = 1; n++ }
-            } while (n)
-            for (p in mine) print p
-        }')
+    kids=""
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        more=""
+        for p in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v top="$$" '
+            { parent[$1] = $2 }
+            END {
+                do {
+                    n = 0
+                    for (p in parent) if (!(p in mine) && (parent[p] == top || parent[p] in mine)) { mine[p] = 1; n++ }
+                } while (n)
+                for (p in mine) print p
+            }'); do
+            case " $kids " in *" $p "*) continue ;; esac
+            # the list's own ps and awk are on it, and have ended
+            if kill -STOP "$p" 2>/dev/null; then more="$more $p"; fi
+        done
+        [ -n "$more" ] || break
+        kids="$kids$more"
+    done
     # shellcheck disable=SC2086  # one number per word
-    [ -z "$kids" ] || kill -TERM $kids 2>/dev/null
+    [ -z "$kids" ] || { kill -TERM $kids; kill -CONT $kids; } 2>/dev/null
 }
 
 # Runs a long command (a download, the build) in the background and waits for it. A stop (the updater's TERM, Ctrl+C)
@@ -992,8 +1009,9 @@ fetch_logged() {
 # as the result.
 # shellcheck disable=SC2329  # called through wait_for
 logged() {
+    rm -f -- "$RC"   # on a full disk the new one cannot be written, and the last one must not be read in its place
     { "$@" </dev/null 2>&1; echo $? >"$RC"; } | scrub_tee "$LOG" >/dev/null
-    [ "$(cat "$RC")" = 0 ]
+    [ "$(cat "$RC" 2>/dev/null)" = 0 ]
 }
 
 # A lost connection, said the same way wherever it shows up.
@@ -1027,7 +1045,8 @@ unsafe_path() {
 
 # Deletes DIR/build-next or DIR/build-prev and nothing else (a build folder holds the launcher's own application
 # bundle and the games' it wrote, STP:TPW Launcher.app, Sim Theme Park.app and Theme Park World.app, which go with
-# it). This is the only place an install or update deletes a folder (--uninstall: remove_entry and UNINSTALLING).
+# it). This and remove_old_apps are the only places an install or update deletes a folder (--uninstall: remove_entry
+# and UNINSTALLING).
 remove_own() {
     case "$1" in
         build-next | build-prev) ;;
@@ -1041,6 +1060,23 @@ remove_own() {
     [ -e "$target" ] || return 0
     [ -d "$target" ] || die "$target is not a folder. Remove it yourself and run this again."
     rm -rf -- "$target" || die "Couldn't remove $target. Close anything using it and try again."
+}
+
+# Deletes the application bundles the launcher wrote in DIR/build-prev, by their three names, and nothing else there:
+# the old launcher itself stays (build-prev/tpw_launcher). Left in place, macOS can still open them (a Dock tile follows
+# an application that was moved), and a player then runs the old launcher without knowing. Run after every switch, and
+# when there is nothing to switch, which clears what an older installer left. Never by --stage: the launcher that asked
+# for it may be running from one. Nor while anything still runs from build-prev (a second old launcher, or a game it
+# started): the next run clears them. Never fails the run.
+remove_old_apps() {
+    unsafe_path "$DIR" && return 0
+    { [ -d "$DIR/build-prev" ] && [ ! -L "$DIR/build-prev" ]; } || return 0
+    case "$(app_processes)" in *old:*) return 0 ;; esac
+    for old_app in "STP:TPW Launcher.app" "Sim Theme Park.app" "Theme Park World.app"; do
+        target="$DIR/build-prev/$old_app"
+        { [ -d "$target" ] && [ ! -L "$target" ]; } || continue
+        rm -rf -- "$target" || say "Couldn't remove the old application $target. You can delete it yourself."
+    done
 }
 
 # The value of KEY in a file of KEY=value lines (install-info.txt in a build folder).
@@ -1510,17 +1546,27 @@ get_source() {
     # The source is this script's own. A change somebody made in it would be lost by the checkout: stop instead. A
     # clone not checked out yet has no index (and git would call every file deleted). Submodules are left out of the
     # check: they differ from the pinned commits between a checkout and their update.
-    if [ -f "$SRC/.git/index" ] && [ -n "$(git_src status --porcelain --ignore-submodules=all 2>/dev/null)" ]; then
+    # A checkout that was ended half way (a kill, a power cut) left files of both versions and git's lock behind, and the
+    # marker says so: those are not somebody's changes, and the checkout is made again over them.
+    afresh=""
+    if [ -f "$SRC/.git/tpw-checkout" ]; then
+        info "The last update was ended while it unpacked the source: unpacking it again"
+        find "$SRC/.git" -name index.lock -type f -exec rm -f {} +
+        afresh=-f
+    elif [ -f "$SRC/.git/index" ] && [ -n "$(git_src status --porcelain --ignore-submodules=all 2>/dev/null)" ]; then
         say "$SRC has changes that this script did not make, and switching versions would overwrite them."
         say "Move that folder away (or the changes out of it) and run this again."
         die "The source folder has changes of its own: $SRC"
     fi
-    git_src checkout -q --detach "$COMMIT" || die "Couldn't switch the source to $COMMIT."
+    printf '' >"$SRC/.git/tpw-checkout" || die "Couldn't write in the source folder $SRC."
+    # shellcheck disable=SC2086  # an option or nothing
+    git_src checkout -q $afresh --detach "$COMMIT" || die "Couldn't switch the source to $COMMIT."
     git_src submodule sync -q --recursive || die "Couldn't read the source's submodules."
     info "Downloading the submodules"
     ui_active "$UI_SRC" "downloading the submodules"
     fetch_logged git_src submodule update --init --recursive --force \
         || no_network "The download of the submodules did not finish."
+    rm -f -- "$SRC/.git/tpw-checkout"
 
     VERSION=$(sed -n '1p' "$SRC/launcher/VERSION.txt" 2>/dev/null | tr -d '\r')
     case "$VERSION" in
@@ -1542,6 +1588,7 @@ get_source() {
 # in it, see scrub_tee), its exit code in $RC.
 # shellcheck disable=SC2329  # called through wait_for
 make_logged() {
+    rm -f -- "$RC"   # as in logged
     if [ "$UI" = tty ]; then
         { make -C "$SRC" BUILD="$NEXT" "$1" </dev/null 2>&1; echo $? >"$RC"; } | scrub_tee "$LOG" >/dev/null
     else
@@ -1550,139 +1597,367 @@ make_logged() {
 }
 
 # Reads the build's output on stdin: it goes unchanged to the screen, and a copy with nothing personal in it is
-# appended to the log $1 (the log is what a player is asked to send; the screen is theirs). The home folder becomes ~,
-# any /Users/NAME ~ or /Users/<user>, a volume's name <volume>, /var/folders/xx/yyyy <id>, the account name <user> (only
-# after user=, owner: and the like, so a name that is a common word is not changed elsewhere) and this computer's name
-# <computer> (4 letters or more). Scrubbing again changes nothing. It mirrors platform/log_scrub.h. On Linux the home
-# is any /home/NAME where a path begins (~, as log_scrub.h has it) and /root when that is the home, and a removable
-# drive's folder, /run/media/NAME/LABEL or /media/NAME/LABEL, names the account and the drive as /Volumes/NAME names a
-# drive on a Mac, so it becomes /run/media/<user>/<volume> (as log_scrub.h has it). /tmp needs none: the
-# temporary folder's name is not the account's there.
+# appended to the log $1 (the log is what a player is asked to send; the screen is theirs). The rules are those of
+# platform/log_scrub.h, whose head says what becomes what and what stays: homes, drives, account, person's and computer
+# names, network addresses, e-mail addresses, passwords and tokens, in every spelling (any case, \ for /, separators
+# written twice, %20, "\ ", and git's \303\274). Not here, since no program prints them on a Mac or a Linux: \\SERVER\SHARE,
+# Windows SIDs and disk numbers. Scrubbing again changes nothing. devtools/test_install_log_scrub.sh tests it.
 scrub_tee() {
     TPW_S_LOG=$1 \
         TPW_S_HOMES="$(printf '%s\n%s\n' "$HOME" "$(cd "$HOME" 2>/dev/null && pwd -P)")" \
-        TPW_S_USER="${USER:-$(id -un 2>/dev/null)}" \
-        TPW_S_HOST="${TPW_INSTALL_HOSTNAME:-$(hostname 2>/dev/null || uname -n 2>/dev/null)}" \
+        TPW_S_ACCOUNTS="$(for d in /Users/* /home/*; do [ -d "$d" ] && printf '%s\n' "$d"; done 2>/dev/null)" \
+        TPW_S_USERS="$(printf '%s\n' "${USER:-}" "${LOGNAME:-}" "${SUDO_USER:-}" "$(id -un 2>/dev/null)")" \
+        TPW_S_PERSON="${TPW_INSTALL_PERSON:-$(person_name 2>/dev/null)}" \
+        TPW_S_HOSTS="${TPW_INSTALL_HOSTNAME:-$(host_names 2>/dev/null)}" \
         TPW_S_VOLUMES="$(ls /Volumes 2>/dev/null)" \
         TPW_S_MOUNTS="$(for m in /run/media/*/* /media/*/*; do [ -d "$m" ] && printf '%s\n' "$m"; done 2>/dev/null)" \
         LC_ALL=C awk '
-function isname(c) { return c ~ /[A-Za-z0-9_.-]/ || c >= "\200" }
 function isword(c) { return c ~ /[A-Za-z0-9_-]/ || c >= "\200" }
-# find in s becomes rep. Mode 0, a path: nothing name-like may follow. Mode 1, a name: no word character on either
-# side. ci: ignore case.
-function lit(s, find, rep, mode, ci,   out, hay, need, i, n, before, after) {
-    n = length(find)
-    if (n == 0) return s
-    hay = ci ? tolower(s) : s
-    need = ci ? tolower(find) : find
+function isname(c) { return c == "." || isword(c) }
+function isletter(c) { return c ~ /[A-Za-z]/ || c >= "\200" }
+function last(s) { return substr(s, length(s), 1) }
+# TEXT as a pattern that finds each of its spellings, in any case.
+function spelled(text,   out, i, c, d, k) {
     out = ""
-    while ((i = index(hay, need)) > 0) {
-        before = i > 1 ? substr(hay, i - 1, 1) : ""
-        after = substr(hay, i + n, 1)
-        if (mode == 0 ? (after == "" || !isname(after)) : ((before == "" || !isword(before)) && (after == "" || !isword(after)))) {
-            out = out substr(s, 1, i - 1) rep
+    for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        if (c == "/" || c == "\\") {
+            out = out SEP
+        } else if (c == " ") {
+            out = out "(\\\\? |%20)"
+        } else if (c ~ /[A-Za-z]/) {
+            out = out "[" tolower(c) toupper(c) "]"
+        } else if (c == "\303" && i < length(text)) {   # an accented letter: either case, composed or not, and in Latin-1
+            i++
+            d = ORD[substr(text, i, 1)] % 32
+            k = substr("aaaaaa.ceeeeiiii.nooooo..uuuuy..", d + 1, 1)
+            out = out "(" byte(195) "(" byte(128 + d) "|" byte(160 + d) ")|" sprintf("%c", 192 + d) "|" sprintf("%c", 224 + d)
+            if (k != ".") out = out "|[" k toupper(k) "](\314|%[Cc][Cc]|\\\\314)([\200-\277]|%[89ABab][0-9A-Fa-f]|\\\\2[0-7][0-7])"
+            out = out ")"
+        } else if (c >= "\200") {
+            out = out byte(ORD[c])
+        } else if (c ~ /[0-9_-]/) {
+            out = out c
+        } else if (c == "^") {
+            out = out "\\^"
         } else {
-            out = out substr(s, 1, i + n - 1)
+            out = out "[" c "]"
         }
-        s = substr(s, i + n)
-        hay = substr(hay, i + n)
     }
-    return out s
+    return out
 }
-function generic(s,   out, name, pre, rep) {
+# A byte beyond ASCII: itself, of a URL, or as git writes it.
+function byte(n,   hex) {
+    hex = sprintf("%02x", n)
+    return "(" sprintf("%c", n) "|%" either(hex) "|\\\\" sprintf("%o", n) ")"
+}
+function either(word,   out, i, c) {
     out = ""
-    while (match(s, /\/Users\/[^\/ \t"\047<>]+/)) {
-        name = substr(s, RSTART + 7, RLENGTH - 7)
-        pre = RSTART > 1 ? substr(s, RSTART - 1, 1) : ""
-        if (name == "Shared" || name == "Public" || name == "Default" || name == "All") rep = substr(s, RSTART, RLENGTH)
-        else if (RSTART == 1 || pre ~ /[ \t"\047=:(]/) rep = "~"
-        else rep = "/Users/<user>"
-        out = out substr(s, 1, RSTART - 1) rep
-        s = substr(s, RSTART + RLENGTH)
+    for (i = 1; i <= length(word); i++) {
+        c = substr(word, i, 1)
+        out = out (c ~ /[A-Za-z]/ ? "[" tolower(c) toupper(c) "]" : c == " " ? "[ ]" : c)
     }
-    return out s
+    return out
 }
-# Where a path begins at s[i], as log_scrub.h has it: nothing name-like, no separator and no ~ just before.
-function pathstart(s, i,   pre) {
-    if (i == 1) return 1
-    pre = substr(s, i - 1, 1)
-    return !(isname(pre) || pre == "/" || pre == "\\" || pre == "~")
-}
-# /home/NAME of any account where a path begins (not /srv/home/x, not -I/home/x): ~, but for the shared accounts.
-function linuxhome(s,   out, name, low) {
-    out = ""
-    while (match(s, /\/home\/[^\/ \t"\047<>]+/)) {
-        name = substr(s, RSTART + 6, RLENGTH - 6)
-        low = tolower(name)
-        if (pathstart(s, RSTART) && low != "shared" && low != "public" && low != "default" && low != "all") {
-            out = out substr(s, 1, RSTART - 1) "~"
-        } else {
-            out = out substr(s, 1, RSTART + RLENGTH - 1)
-        }
-        s = substr(s, RSTART + RLENGTH)
+# The longest run of plain letters and digits in TEXT, small: a line without it holds no spelling of TEXT.
+function cue(text,   best, run) {
+    best = ""
+    text = tolower(text)
+    while (match(text, /[a-z0-9]+/)) {
+        run = substr(text, RSTART, RLENGTH)
+        if (length(run) > length(best)) best = run
+        text = substr(text, RSTART + RLENGTH)
     }
-    return out s
+    return best
 }
-# The folder of a removable drive, PREFIX/NAME/LABEL where a path begins (PREFIX /run/media or /media):
-# PREFIX/<user>/<volume>.
-function mount(s, prefix,   out, re, n) {
-    out = ""
-    n = length(prefix)
-    re = prefix "/[^/ \t\"\047<>]+/[^/ \t\"\047<>]+"
+# Each place of s where RE is and fits(HOW) says yes becomes REP (which fits may change, as it may the length it takes, LEN).
+function each(s, re, how, rep,   out, was, start, size) {
+    out = was = ""
     while (match(s, re)) {
-        if (pathstart(s, RSTART)) out = out substr(s, 1, RSTART - 1) prefix "/<user>/<volume>"
-        else out = out substr(s, 1, RSTART + RLENGTH - 1)
-        s = substr(s, RSTART + RLENGTH)
-    }
-    return out s
-}
-function account(s,   out, hay, i, n, before, after, key) {
-    n = length(U)
-    if (n == 0) return s
-    out = ""
-    hay = tolower(s)
-    while ((i = index(hay, tolower(U))) > 0) {
-        before = substr(hay, 1, i - 1)
-        after = substr(hay, i + n, 1)
-        if (before ~ /(user|username|user name|login|logname|owner|account)[ \t]*[=:][ \t]*$/ && (after == "" || !isword(after))) {
-            out = out substr(s, 1, i - 1) "<user>"
+        start = RSTART
+        size = RLENGTH
+        if (size < 1) break
+        was = was substr(s, 1, start - 1)
+        out = out substr(s, 1, start - 1)
+        s = substr(s, start)
+        REP = rep
+        LEN = size
+        if (fits(how, was, substr(s, 1, size), substr(s, size + 1))) {
+            out = out REP
         } else {
-            out = out substr(s, 1, i + n - 1)
+            LEN = 1
+            out = out substr(s, 1, 1)
         }
-        s = substr(s, i + n)
-        hay = substr(hay, i + n)
+        was = was substr(s, 1, LEN)
+        s = substr(s, LEN + 1)
     }
     return out s
 }
-function every(s, re, rep,   out) {
-    out = ""
-    while (match(s, re)) {
-        out = out substr(s, 1, RSTART - 1) rep
-        s = substr(s, RSTART + RLENGTH)
-    }
-    return out s
+# Whether a path may begin after WAS: nothing of a longer path or a name before it, but for the letters of an option (-I).
+function begins(was,   c) {
+    if (was == "") return 1
+    c = last(was)
+    if (!(isname(c) || c == "/" || c == "\\" || c == "~")) return 1
+    return was ~ /(^|[^A-Za-z0-9_.-])-[A-Za-z]+$/ || was ~ /\\[nrt]$/ || was ~ /\033\[[0-9;]*m$/
 }
-function scrub(s,   k) {
-    for (k = 1; k <= NH; k++) s = lit(s, H[k], "~", 0, 0)
-    for (k = 1; k <= NV; k++) s = lit(s, "/Volumes/" V[k], "/Volumes/<volume>", 0, 0)
-    for (k = 1; k <= NM; k++) s = lit(s, M[k], (substr(M[k], 1, 5) == "/run/" ? "/run" : "") "/media/<user>/<volume>", 0, 0)
-    s = generic(s)
-    s = linuxhome(s)
-    s = mount(s, "/run/media")
-    s = mount(s, "/media")
-    s = every(s, "/Volumes/[^/ \t\"\047<>]+", "/Volumes/<volume>")
-    s = every(s, "/var/folders/[^/ \t\"\047<>]+/[^/ \t\"\047<>]+", "/var/folders/<id>")
-    if (length(C) >= 4) s = lit(s, C, "<computer>", 1, length(C) >= 6)
-    return account(s)
+# Whether a name ends before POST (a final dot is the end of a sentence).
+function ends(post) {
+    sub(/^\.+/, "", post)
+    return post == "" || !isname(substr(post, 1, 1))
+}
+# How long the name of a folder at the start of T is. In quotes it may hold spaces; else words that lead to a separator
+# belong to it.
+function segment(t, quoted,   n, words) {
+    if (!match(t, quoted ? SEGQ : SEG)) return 0
+    n = RLENGTH
+    for (words = 0; !quoted && words < 2 && match(substr(t, n + 1), WORDS); words++) {
+        match(substr(t, n + 1), /^ [^ \/\\%]+/)
+        n += RLENGTH
+    }
+    while (n > 1 && substr(t, n, 1) == ".") n--
+    return n
+}
+# Whether a name between WAS and POST is a whole folder of a path that begins at a root, a drive, a home or a dot.
+function infolder(was, post,   closed) {
+    if (was !~ (SEP "$")) return 0
+    if (was ~ /%[25][FfCc]$/) return 1
+    closed = post ~ ("^" SEP)
+    if (!closed && !ends(post)) return 0
+    sub(/.*["|*?]/, "", was)
+    if (closed) sub(/.*[,;:] /, "", was)
+    else sub(/.* /, "", was)
+    if (was ~ ("(^|[^A-Za-z0-9_.\200-\377-])(~|[.][.]?|[A-Za-z]:|%[A-Za-z]+%)[/\\\\]")) return 1
+    if (was ~ (ROOT "[/\\\\]+[^/\\\\]")) return 1
+    return closed && was ~ (ROOT "[/\\\\]+$")
+}
+# Whether HIT stands as a word: a capital after a small letter begins one (AlexPC), and an s ends one.
+function alone(was, hit, post,   before, after) {
+    before = last(was)
+    after = substr(post, 1, 1)
+    if (hit !~ /[^\200-\377]/ && length(hit) >= 4) return 1
+    if (isletter(before) && !(before ~ /[a-z]/ && hit ~ /^[A-Z]/) && was !~ /\\[nrt]$/ && was !~ /\033\[[0-9;]*m$/) return 0
+    if (!isletter(after) || (hit ~ /[a-z]$/ && after ~ /[A-Z]/) || post ~ /^\342\200\231/) return 1
+    return post ~ /^[sS]($|[^A-Za-z\200-\377])/
+}
+# The value at the start of POST after a key that ended in HIT (its " or none), to the end of the line or not.
+function value(hit, post, line,   quote, n) {
+    quote = last(hit)
+    if (quote == "\"") n = hit ~ /\\"$/ ? match(post, /^[^"\\]+/) : match(post, /^[^"]+/)
+    else if (quote == "\047") n = match(post, /^[^\047]+/)
+    else if (line) n = match(post, /^[^"]+/)
+    else n = match(post, /^[^ \t",;&)}]+/)
+    return n && post !~ /^[<*]/ ? RLENGTH : 0
+}
+function fits(how, was, hit, post,   n, low, c, parts, k, groups) {
+    c = last(was)
+    if (how == "root") return begins(was) && ends(post)
+    if (how == "users" || how == "home") {
+        n = segment(post, c ~ /["\047]/)
+        low = tolower(substr(post, 1, n))
+        if (n == 0 || low == "shared" || low == "public" || low == "default" || low == "all") return 0
+        if (how == "users" && hit ~ /^[A-Za-z]/ && !begins(was)) return 0
+        LEN = length(hit) + n
+        if (begins(was)) REP = hit ~ /^[\/%]/ && hit !~ /^%5/ ? "~" : "%USERPROFILE%"
+        else REP = hit "<user>"
+        return how == "users" || begins(was) || was ~ /\/(var|export|usr)$/
+    }
+    if (how == "volume") {
+        n = segment(post, c ~ /["\047]/)
+        LEN = length(hit) + n
+        REP = hit "<volume>"
+        return n > 0 && (begins(was) || was ~ /\/Cryptexes\/OS$/)
+    }
+    if (how == "mount") {
+        n = segment(post, c ~ /["\047]/)
+        if (n == 0 || !begins(was) || !match(substr(post, n + 1), "^" SEP)) return 0
+        n += RLENGTH
+        k = segment(substr(post, n + 1), c ~ /["\047]/)
+        LEN = length(hit) + n + k
+        REP = hit "<user>/<volume>"
+        return k > 0
+    }
+    if (how == "disk") {
+        n = segment(post, c ~ /["\047]/)
+        LEN = length(hit) + n
+        REP = hit "<id>"
+        return n > 0
+    }
+    if (how == "yes") return 1
+    if (how == "mac") return !isword(c) && c != ":" && post !~ /^([0-9A-Fa-f]|[:-][0-9A-Fa-f])/
+    if (how == "ip4") return c !~ /[A-Za-z0-9.-]/ && post !~ /^([0-9]|\.[0-9])/ && hit !~ /^127\./ && hit != "0.0.0.0"
+    if (how == "ip6") {
+        if (isname(c) || c == ":" || hit !~ /[0-9]/) return 0
+        if (post != "" && isword(substr(post, 1, 1))) return 0
+        if (hit ~ /[^:]:$/) {   # the colon is the text around it
+            hit = substr(hit, 1, length(hit) - 1)
+            LEN = length(hit)
+        }
+        groups = 0
+        n = split(hit, parts, ":")
+        for (k = 1; k <= n; k++) {
+            if (length(parts[k]) > 4) return 0
+            if (parts[k] != "") groups++
+        }
+        k = gsub(/::/, "::", hit)
+        if (match(post, /^%[A-Za-z0-9_-]+/)) LEN += RLENGTH
+        return k == 0 ? groups == 8 : k == 1 && hit !~ /:::/ && groups >= 2 && groups <= 7
+    }
+    if (how == "token") return length(hit) >= 20
+    if (how == "email") {
+        if (isname(c) || c == "+" || hit ~ /^\./ || tolower(hit) ~ /^git(@|%40)/ || hit ~ /@[0-9]x\./) return 0
+        while (match(hit, /[.-]$/)) hit = substr(hit, 1, length(hit) - 1)
+        LEN = length(hit)
+        return hit ~ /\.[A-Za-z][A-Za-z]+$/
+    }
+    if (how == "key") {
+        if (c ~ /[A-Za-z0-9]/ || c >= "\200" || (hit ~ / $/ && hit !~ /[=:]/ && was !~ /--$/)) return 0
+        low = tolower(hit)
+        n = value(hit, post, low ~ /^(cookie|authorization)/)
+        LEN = length(hit) + n
+        REP = hit (low ~ /^(ssid|serial|machine)/ ? "<id>" : "<secret>")
+        return n > 0
+    }
+    if (how == "variable") {
+        n = value(hit, post, 0)
+        LEN = length(hit) + n
+        REP = hit (hit ~ /^(USER|LOGNAME|USERNAME|SUDO_USER)=/ ? "<user>" : "<computer>")
+        return n > 0 && !isword(c)
+    }
+    if (how == "after") {   # user=NAME
+        if (isname(c) || !ends(post)) return 0
+        match(hit, AFTER)
+        REP = substr(hit, 1, RLENGTH) "<user>"
+        return 1
+    }
+    if (how == "host") {
+        if (isword(c) || (post != "" && isword(substr(post, 1, 1)))) return 0
+        return c == "@" || (length(NOW) >= 6 || (length(NOW) >= 4 && hit == NOW))
+    }
+    # an account or a person
+    if (ALONE && alone(was, hit, post)) return 1
+    if (isname(c)) return 0
+    return post ~ /^(@|%40)([A-Za-z<]|[0-9]+\.[0-9]+\.)/ || (FOLDER && infolder(was, post))
+}
+function scrub(s,   k, low) {
+    gsub(/[Ff][Ii][Ll][Ee]:\/\//, "&\001", s)   # (the two are no part of the path after them)
+    gsub(/\/\/\001/, "\001", s)
+    low = tolower(s)
+    if (low ~ /users/) s = each(s, "[A-Za-z](:|%3[Aa])" SEP either("users") SEP, "users", "")
+    for (k = 1; k <= NR_; k++) if (index(low, RC[k])) s = each(s, R[k], "root", RR[k])
+    if (low ~ /user|login|logname|owner|account/)
+        for (k = 1; k <= NU; k++) if (index(low, UC[k])) s = each(s, AFTER UR[k], "after", "")
+    if (low ~ /users/) s = each(s, SEP either("users") SEP, "users", "")
+    if (s ~ /home/) s = each(s, SEP "home" SEP, "home", "")
+    if (low ~ /volumes/) s = each(s, SEP either("volumes") SEP, "volume", "")
+    if (low ~ /media/) s = each(s, "(" SEP "run)?" SEP "media" SEP, "mount", "")
+    if (s ~ /folders/) s = each(s, SEP "var" SEP "folders" SEP "[A-Za-z0-9_]+" SEP "[A-Za-z0-9_]+", "yes", "/var/folders/<id>")
+    if (s ~ /\/dev\/disk\/by-/) s = each(s, "/dev/disk/by-[a-z]+/", "disk", "")
+    if (low ~ /onedrive/) s = each(s, either("onedrive") "(\\\\? |%20)*-[^/\\\\\"\047]*", "yes", "OneDrive")
+    if (low ~ /[0-9a-f][0-9a-f][:-][0-9a-f][0-9a-f][:-][0-9a-f][0-9a-f][:-]/) {
+        s = each(s, HH ":" HH ":" HH ":" HH ":" HH ":" HH, "mac", "<mac>")
+        s = each(s, HH "-" HH "-" HH "-" HH "-" HH "-" HH, "mac", "<mac>")
+    }
+    if (s ~ /[0-9]\.[0-9]+\.[0-9]+\.[0-9]/) s = each(s, D "[.]" D "[.]" D "[.]" D, "ip4", "<ip>")
+    if (s ~ /::|[0-9A-Fa-f]:[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:/) s = each(s, "[0-9A-Fa-f]*:[0-9A-Fa-f:]+", "ip6", "<ip>")
+    if (s ~ /:\/\/[^\/\\@ \t"<]+@/) s = each(s, "://[^/\\\\@ \t\"<]+@", "yes", "://<user>@")
+    if (s ~ /gh[pousr]_|github_pat_/) s = each(s, "(gh[pousr]|github_pat)_[A-Za-z0-9_]+", "token", "<secret>")
+    if (low ~ /passw|passph|token|secret|key|ses[s]ion|cookie|authoriz|ssid|serial|machine/) s = each(s, KEYS, "key", "")
+    if (s ~ /(USER|NAME|DOMAIN|SERVER)=/) s = each(s, VARIABLES, "variable", "")
+    if (s ~ /@|%40/) s = each(s, "[A-Za-z0-9_.+%\200-\377-]+(@|%40)[A-Za-z0-9.-]+", "email", "<email>")
+    low = tolower(s)
+    for (k = 1; k <= NC; k++) {
+        NOW = CT[k]
+        if (index(low, CC[k])) s = each(s, CR[k], "host", "<computer>")
+    }
+    for (k = 1; k <= NU; k++) {
+        ALONE = UA[k]
+        FOLDER = UF[k]
+        if (index(low, UC[k])) s = each(s, UR[k], "user", "<user>")
+    }
+    gsub(/\001/, "//", s)
+    return s
+}
+function root(text, rep) {
+    while (length(text) > 1 && text ~ /\/$/) text = substr(text, 1, length(text) - 1)
+    if (length(text) < 3) return
+    NR_++
+    RTEXT[NR_] = text
+    RR[NR_] = rep
+}
+function user(text,   k, low) {
+    low = tolower(text)
+    if (text == "" || (low in SEEN)) return
+    SEEN[low] = 1
+    NU++
+    UT[NU] = text
+}
+function host(text,   low) {
+    low = tolower(text)
+    if (text == "" || (low in NOHOST) || (low in SEENHOST)) return
+    SEENHOST[low] = 1
+    NC++
+    CT[NC] = text
+}
+function words(text, into,   list, n, k) {
+    n = split(text, list, " ")
+    for (k = 1; k <= n; k++) into[list[k]] = 1
 }
 BEGIN {
-    NH = split(ENVIRON["TPW_S_HOMES"], H, "\n")
-    NV = split(ENVIRON["TPW_S_VOLUMES"], V, "\n")
-    NM = split(ENVIRON["TPW_S_MOUNTS"], M, "\n")
-    for (k = 1; k <= NH; k++) if (length(H[k]) < 2 || H[k] == "/") H[k] = ""
-    U = ENVIRON["TPW_S_USER"]
-    C = ENVIRON["TPW_S_HOST"]
-    sub(/\..*/, "", C)
+    for (k = 1; k < 256; k++) ORD[sprintf("%c", k)] = k
+    SEP = "(/|\\\\|%2[Ff]|%5[Cc])+"
+    HH = "[0-9A-Fa-f][0-9A-Fa-f]"
+    D = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+    NAMED = "\\\\ |\047[A-Za-z]|%[013-46-9A-Fa-f][0-9A-Fa-f]|%2[0-9A-Ea-e]|%5[0-9ABD-Fabd-f])+"
+    SEG = "^([^]/\\\\ \t\"\047<>|:*?,;(){}%[]|" NAMED
+    SEGQ = "^([^]/\\\\\t\"\047<>|:*?,;(){}%[]|" NAMED
+    WORDS = "^ [A-Za-z0-9_\200-\377][A-Za-z0-9_.\047\200-\377-]*( [A-Za-z0-9_\200-\377][A-Za-z0-9_.\047\200-\377-]*)?(/|\\\\|%2[Ff]|%5[Cc])"
+    ROOT = "(^|[^A-Za-z0-9_.~>/\\\\\200-\377-]|(^|[^A-Za-z0-9_.-])-[A-Za-z]+)"
+    AFTER = "(" either("username") "|" either("user name") "|" either("user") "|" either("login") "|" either("logname") "|" either("owner") "|" either("account") ")[\"\047]?[ \t]*[=:][ \t]*[\"\047]?"
+    n = split("password passwd passphrase token secret apikey api_key api-key access_key access-key private_key cookie authorization ssid serial_number serialnumber machine-id machine_id machineguid", key, " ")
+    KEYS = either("serial number") "|" either("ses" "sion") "[ _-]?" either("id")
+    for (k = 1; k <= n; k++) KEYS = KEYS "|" either(key[k])
+    KEYS = "(" KEYS ")(\\\\?[\"\047]? *[=:] *\\\\?[\"\047]?| )"
+    VARIABLES = "(USER|LOGNAME|USERNAME|SUDO_USER|HOSTNAME|COMPUTERNAME|USERDOMAIN|USERDNSDOMAIN|LOGONSERVER)=[\"\047]?"
+    # the lists of platform/log_scrub.h (devtools/check_log_privacy.py compares them)
+    words("home users user root media volumes run mnt opt usr var tmp temp bin lib lib64 etc srv local share shared public system library applications windows games game data init logs saves mods music sound movies downloads documents desktop steam wine src source build include tools test backup disk drive", FOLDERS)
+    FOLDERS["program files"] = 1
+    words("user users player owner guest admin administrator account computer laptop office home work personal private public share shared local system desktop documents downloads library applications media volumes disk drive backup folder file files path root data temp test tests tool tools source build include release debug dev main master version code game games launcher theme park world sim sam gold ride rides mod mods save saves log logs music sound audio video movie movies font fonts language english german french spanish italian dutch swedish united kingdom states steam wine deck linux ubuntu debian fedora arch mac macos windows win apple intel nvidia radeon amd mesa vulkan opengl metal microsoft dell the and for from with not will may can don per yes off none true false new old real full long short little part list line page text frame case max min mark major count total size space price power value val len time date day days screen display window mouse key keys device driver card memory process thread module server client host name names online network open read write play exit error failed skip update install installer import export edition settings setting resolution unknown default trying think those shadow art black white green brown gray grey red blue van von der den del los las volume secret email", ORDINARY)
+    words("localhost localdomain local host computer desktop laptop server macbook imac windows unknown default user admin linux ubuntu debian fedora arch archlinux steamdeck bazzite nobara manjaro mint raspberrypi workgroup launcher game", NOHOST)
+
+    n = split(ENVIRON["TPW_S_HOMES"], in_, "\n")
+    for (k = 1; k <= n; k++) {
+        root(in_[k], "~")
+        if (length(in_[k]) >= 3) { sub(/\/+$/, "", in_[k]); sub(/.*\//, "", in_[k]); user(in_[k]) }
+    }
+    n = split(ENVIRON["TPW_S_ACCOUNTS"], in_, "\n")
+    for (k = 1; k <= n; k++) if (in_[k] !~ /\/(Shared|Guest|lost[+]found)$/) root(in_[k], "~")
+    n = split(ENVIRON["TPW_S_VOLUMES"], in_, "\n")
+    for (k = 1; k <= n; k++) if (in_[k] != "") root("/Volumes/" in_[k], "/Volumes/<volume>")
+    n = split(ENVIRON["TPW_S_MOUNTS"], in_, "\n")
+    for (k = 1; k <= n; k++) root(in_[k], (substr(in_[k], 1, 5) == "/run/" ? "/run" : "") "/media/<user>/<volume>")
+    n = split(ENVIRON["TPW_S_USERS"], in_, "\n")
+    for (k = 1; k <= n; k++) user(in_[k])
+    user(ENVIRON["TPW_S_PERSON"])
+    n = split(ENVIRON["TPW_S_PERSON"], in_, /[ \t,()]+/)
+    for (k = 1; k <= n; k++) if (length(in_[k]) >= 3) user(in_[k])
+    n = split(ENVIRON["TPW_S_HOSTS"], in_, "\n")
+    for (k = 1; k <= n; k++) { host(in_[k]); sub(/\..*/, "", in_[k]); host(in_[k]) }
+    # longest first
+    for (k = 2; k <= NR_; k++) for (j = k; j > 1 && length(RTEXT[j]) > length(RTEXT[j - 1]); j--) {
+        t = RTEXT[j]; RTEXT[j] = RTEXT[j - 1]; RTEXT[j - 1] = t
+        t = RR[j]; RR[j] = RR[j - 1]; RR[j - 1] = t
+    }
+    for (k = 2; k <= NU; k++) for (j = k; j > 1 && length(UT[j]) > length(UT[j - 1]); j--) { t = UT[j]; UT[j] = UT[j - 1]; UT[j - 1] = t }
+    for (k = 2; k <= NC; k++) for (j = k; j > 1 && length(CT[j]) > length(CT[j - 1]); j--) { t = CT[j]; CT[j] = CT[j - 1]; CT[j - 1] = t }
+    for (k = 1; k <= NR_; k++) { R[k] = spelled(RTEXT[k]); RC[k] = cue(RTEXT[k]) }
+    for (k = 1; k <= NC; k++) { CR[k] = spelled(CT[k]); CC[k] = cue(CT[k]) }
+    for (k = 1; k <= NU; k++) {
+        UR[k] = spelled(UT[k])
+        UC[k] = cue(UT[k])
+        t = tolower(UT[k])
+        UF[k] = length(t) >= 2 && !(t in FOLDERS)
+        UA[k] = length(t) >= 3 && t ~ /[^0-9]/ && !(t in FOLDERS) && !(t in ORDINARY)
+    }
     out = ENVIRON["TPW_S_LOG"]
 }
 {
@@ -1691,6 +1966,24 @@ BEGIN {
     print scrub($0) >> out
     fflush(out)
 }'
+}
+
+# The person's name of this account, "" when the system has none.
+person_name() {
+    if [ "$(uname -s)" = Darwin ]; then
+        id -F
+    else
+        getent passwd "$(id -un)" | cut -d: -f5 | cut -d, -f1
+    fi
+}
+
+# This computer's names, one on a line: the network's, and a Mac's own two.
+host_names() {
+    hostname || uname -n
+    if [ "$(uname -s)" = Darwin ]; then
+        scutil --get ComputerName
+        scutil --get LocalHostName
+    fi
 }
 
 prepare_next() {
@@ -1706,7 +1999,7 @@ prepare_next() {
     info "$TOOLS_STEP"
     ui_active "$UI_SRC" "$TOOLS_ROW"
     wait_for make_logged find-cmake
-    if [ "$(cat "$RC")" != 0 ]; then
+    if [ "$(cat "$RC" 2>/dev/null)" != 0 ]; then
         if grep -q "Could not download CMake" "$LOG"; then
             no_network "The download of CMake did not finish."
         fi
@@ -1727,7 +2020,7 @@ build_next() {
     wait_for make_logged launcher
     UI_TICK=""
     fmt_dur $(($(date +%s) - UI_BUILD_START))
-    if [ "$(cat "$RC")" != 0 ]; then
+    if [ "$(cat "$RC" 2>/dev/null)" != 0 ]; then
         if [ "$UI" = tty ]; then
             ui_close fail "failed after $DUR"
             if [ -x "$DIR/build/tpw_launcher" ]; then
@@ -1772,6 +2065,12 @@ verify_next() {
 
 # ---- 5. the switch
 
+# Between the two moves of a switch there is no DIR/build. Ended just there, the one before goes back.
+put_back() {
+    [ "$SWITCHING" = 1 ] && [ ! -e "$DIR/build" ] && [ -d "$DIR/build-prev" ] && mv "$DIR/build-prev" "$DIR/build"
+    SWITCHING=0
+}
+
 do_swap() {
     [ -f "$NEXT/install-info.txt" ] || die "There is no finished new build in $NEXT to switch to."
     new_version=$(info_get "$NEXT/install-info.txt" version)
@@ -1788,6 +2087,7 @@ do_swap() {
     remove_own build-prev
     had_build=0
     if [ -d "$DIR/build" ]; then
+        SWITCHING=1
         mv "$DIR/build" "$DIR/build-prev" \
             || die "Couldn't move the old launcher aside. Close it and try again. Nothing was switched."
         had_build=1
@@ -1796,8 +2096,10 @@ do_swap() {
         [ -d "$DIR/build-prev" ] && mv "$DIR/build-prev" "$DIR/build"
         die "Couldn't move the new launcher into place. The old one was put back."
     fi
+    SWITCHING=0
     write_channel "$new_channel"
     rm -f -- "$DIR/switch-failed.txt"
+    remove_old_apps
     VERSION=$new_version
     if [ "$had_build" = 1 ]; then
         info "Switched to version $VERSION. The one before is kept in $DIR/build-prev."
@@ -1920,16 +2222,23 @@ if [ "$1" = update ]; then
     # Update button updates it while it runs), and so must a game its Play started. The launcher runs from the
     # application bundle it keeps beside itself (build/STP:TPW Launcher.app) and a game from its own bundle there
     # (build/Sim Theme Park.app or build/Theme Park World.app, the same program hard-linked under the game's name), so
-    # a process is matched by the bare program's path or by a path under a bundle's Contents/MacOS in build/.
+    # a process is matched by the bare program's path or by a path under a bundle's Contents/MacOS in build/. The one
+    # before the last switch (build-prev/) counts, since the installer deletes that folder, and so does the application
+    # in Applications when its program is a link to this launcher.
     running=$(ps -A -ww -o pid= -o command= | while read -r pid command; do
         case "$command" in
             ("$launcher" | "$launcher "* | "$dir/build/STP:TPW Launcher.app/Contents/MacOS/"*) printf '%s ' "$pid" ;;
+            ("$dir/build-prev/tpw_launcher"* | "$dir/build-prev/STP:TPW Launcher.app/Contents/MacOS/"*) printf '%s ' "$pid" ;;
+            (*"/STP:TPW Launcher.app/Contents/MacOS/STP-TPW-Launcher"*)
+                link=$(readlink "${command%%/Contents/MacOS/*}/Contents/MacOS/STP-TPW-Launcher" 2>/dev/null)
+                [ "$link" != "$launcher" ] || printf '%s ' "$pid"
+                ;;
         esac
     done)
     playing=$(ps -A -ww -o pid= -o command= | while read -r pid command; do
         case "$command" in
-            ("$dir/build/STP:TPW Launcher.app/"*) ;;
-            ("$dir/build/"*".app/Contents/MacOS/"*) printf '%s ' "$pid" ;;
+            ("$dir/build/STP:TPW Launcher.app/"* | "$dir/build-prev/STP:TPW Launcher.app/"*) ;;
+            ("$dir/build/"*".app/Contents/MacOS/"* | "$dir/build-prev/"*".app/Contents/MacOS/"*) printf '%s ' "$pid" ;;
         esac
     done)
     if [ -n "$running" ]; then
@@ -1943,6 +2252,14 @@ if [ "$1" = update ]; then
         exit 1
     fi
     exec /bin/sh "$dir/source/install.sh" --update --dir "$dir" "$@"
+fi
+if [ ! -e "$dir/build" ] && [ -x "$dir/build-prev/tpw_launcher" ]; then
+    # an update was cut off (a power cut) between its two moves: the launcher from before it goes back. One that is
+    # still switching gets the time to finish first.
+    sleep 2
+    if [ ! -e "$dir/build" ] && mv "$dir/build-prev" "$dir/build"; then
+        echo "themepark: the last update was cut off, so the launcher from before it was put back." >&2
+    fi
 fi
 if [ ! -x "$launcher" ]; then
     echo "themepark: there is no launcher in $dir/build. Run the installer again." >&2
@@ -2445,25 +2762,57 @@ wait_for_exit() {
     done
 }
 
-# The processes that run from an application bundle in DIR/build: the launcher's own (build/STP:TPW Launcher.app) or
-# a game's (build/Sim Theme Park.app, build/Theme Park World.app: the launcher's program hard-linked under the game's
-# name, started by the launcher window's Play; launcher/game_app.h). Any program under a bundle's Contents/MacOS
-# there counts, whatever its name.
+# The processes the switch waits for, one word each. The programs that run from an application bundle in DIR/build: the
+# launcher's own (build/STP:TPW Launcher.app) or a game's (build/Sim Theme Park.app, build/Theme Park World.app: the
+# launcher's program hard-linked under the game's name, started by the launcher window's Play; launcher/game_app.h), any
+# program under a bundle's Contents/MacOS there, whatever its name. Any program in DIR/build-prev, which the switch
+# deletes: an old launcher opened there, or a game it started. And the application in Applications, when it is this
+# install's: opening it while it runs only brings the running one, the old version, to the front. "launcher:PID" is a
+# launcher's window, "game:PID" is a game (--play, or a game's bundle), and one from build-prev has "old:" before it.
 app_processes() {
     ps -A -ww -o pid= -o command= | while read -r pid command; do
-        case "$command" in ("$DIR/build/"*".app/Contents/MacOS/"*) printf '%s ' "$pid" ;; esac
+        kind=game
+        case "$command" in
+            ("$DIR/build/$APP_NAME/Contents/MacOS/"* | "$DIR/build-prev/$APP_NAME/Contents/MacOS/"* | "$DIR/build-prev/tpw_launcher"*)
+                kind=launcher ;;
+            ("$DIR/build/"*".app/Contents/MacOS/"* | "$DIR/build-prev/"*) ;;
+            (*"/$APP_NAME/Contents/MacOS/STP-TPW-Launcher"*)
+                # shellcheck disable=SC2015   # both must hold; nothing runs between them and "continue"
+                [ "$OS" = mac ] && [ "$(app_install "${command%%/Contents/MacOS/*}")" = "$DIR" ] || continue
+                kind=launcher
+                ;;
+            (*) continue ;;
+        esac
+        case "$command" in (*" --play"*) kind=game ;; esac
+        case "$command" in ("$DIR/build-prev/"*) kind="old:$kind" ;; esac
+        printf '%s:%s ' "$kind" "$pid"
     done
 }
 
-# Waits for every process running from a bundle in DIR/build to end (a game the launcher's Play started plays on
-# after the launcher that asked for the update has quit; moving build/ aside under it would leave the game's "back to
-# the launcher" opening the old launcher from build-prev), within the same 5 minutes.
+# Waits for every process of app_processes to end. A game the launcher's Play started plays on after the launcher that
+# asked for the update has quit (moving build/ aside under it would leave the game's "back to the launcher" opening the
+# old launcher from build-prev): the same 5 minutes. Another launcher's window does not close by itself, and the player
+# is looking at it: 10 seconds, then the reason.
 wait_for_apps() {
     waited=0
-    while [ -n "$(app_processes)" ]; do
-        if [ "$waited" -ge 300 ]; then
-            die "A game started from the launcher is still running after 5 minutes. Nothing was switched."
-        fi
+    launchers=0
+    while :; do
+        running=$(app_processes)
+        case "$running" in
+            '') return 0 ;;
+            *game:*)
+                launchers=0
+                if [ "$waited" -ge 300 ]; then
+                    die "A game started from the launcher is still running after 5 minutes. Nothing was switched."
+                fi
+                ;;
+            *)
+                if [ "$launchers" -ge 10 ]; then
+                    die "Another STP/TPW Launcher is open. Close it and try again. Nothing was switched."
+                fi
+                launchers=$((launchers + 1))
+                ;;
+        esac
         sleep 1
         waited=$((waited + 1))
     done
@@ -2482,7 +2831,9 @@ run_swap() {
         ui_active launcher "waiting for the launcher to close"
         wait_for_exit "$WAIT_PID"
         [ "$LAUNCH" = 0 ] || REOPEN=1
-        wait_for_apps   # and for a game its Play started (its own application in build/)
+        # and for a game its Play started (its own application in build/), when there is something to switch: with nothing
+        # waiting no folder moves, and the launcher in use may be open beside the old one that asked
+        [ ! -f "$NEXT/install-info.txt" ] || wait_for_apps
         ui_done launcher "closed"
     fi
     step "Switching to the new version"
@@ -2494,6 +2845,7 @@ run_swap() {
         say "No new version is waiting in $NEXT, so there is nothing to switch."
         [ -x "$DIR/build/tpw_launcher" ] || die "There is no launcher in $DIR/build."
         VERSION=$(info_get "$DIR/build/install-info.txt" version)
+        remove_old_apps
         ui_done swap "nothing was waiting in build-next"
     fi
     REOPEN=0
@@ -2659,6 +3011,7 @@ run_install() {
         do_swap
     else
         info "Nothing to switch."
+        remove_old_apps
     fi
     # THE THEMEPARK COMMAND: the file at every switch, the PATH line only on an install
     play="Start it with: $DIR/build/tpw_launcher"
@@ -3029,8 +3382,9 @@ EOF
 # artifacts). Its themepark command goes in ~/.local/bin, a few lines of shell that `flatpak run` the launcher, and
 # `themepark update` there fetches this script from the newest release and runs it with --flatpak; that folder is put on
 # the PATH with a line of its own (FLATPAK_MARK), so that it and an install built from source never take each other's
-# line. The launcher in the sandbox cannot run this script, so its Update button says to type themepark update. The
-# game's files, saves and settings are the launcher's own, in the application's data folder
+# line. The launcher in the sandbox cannot run this script, so its Update button says to type themepark update, when it
+# finds the FLATPAK_MARK line in that command (launcher/ui/updater.cpp, FindFlatpak: change both together). The game's
+# files, saves and settings are the launcher's own, in the application's data folder
 # (~/.var/app/io.github.ThemeParkWorldDecomp.Launcher/data/STP-TPW Launcher); nothing here touches them, but for
 # --uninstall --all. `themepark uninstall` there fetches this script too and runs it with --flatpak --uninstall, which
 # asks as UNINSTALLING does, then runs flatpak uninstall --user (--delete-data with --all) and removes its themepark
@@ -3390,6 +3744,11 @@ main() {
     # is an install of its own (flatpak_main below).
     OS=mac
     [ "$(uname -s 2>/dev/null)" != Linux ] || OS=linux
+    # A test's home folder keeps the application in it as well: a test that forgets TPW_INSTALL_APPS must not replace the
+    # one in this Mac's /Applications.
+    if [ "$OS" = mac ] && [ -n "${TPW_INSTALL_HOME:-}" ] && [ -z "${TPW_INSTALL_APPS:-}" ]; then
+        TPW_INSTALL_APPS=$TPW_INSTALL_HOME/Applications
+    fi
     platform_words
     for arg in "$@"; do
         [ "$arg" = --flatpak ] || continue

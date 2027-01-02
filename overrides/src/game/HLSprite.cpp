@@ -35,6 +35,9 @@
 #include "ppc_math.h"
 // TPW_PORT_FIX mods ps2_characters | Mac: no such header | Port: include/Ps2Characters.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "Ps2Characters.h"
+// TPW_PORT_FIX mods large_crowds | Mac: no such headers | Port: include/LargeCrowds.h and include/LargeCrowdSprites.h, the fix's own headers (tpw-port only) | Why: the fix's code in this file
+#include "LargeCrowds.h"
+#include "LargeCrowdSprites.h"
 #include "RideDB.h"
 #include "rsse.h"
 #include "sprite_engine.h"
@@ -779,7 +782,8 @@ void ESP_InitialiseAndLoadSprites(bool firstPerson, bool particlesOnly) {
     for (int32_t row = 0; row < 4; ++row) {
         for (int32_t column = 0; column < 4; ++column) {
             CSpriteList& list = gHLSpriteLists[row * 4 + column];
-            gESPListInstances[row][column] = list.Init(0x800);
+            // TPW_PORT_FIX mods ESP_InitialiseAndLoadSprites | Mac: room for 0x800 sprites in each sixteenth of the map | Port: TPW_MOD_HOOK large_crowds (gModLargeCrowds, include/LargeCrowdSprites.h): room for a sprite of every thing | Why: tpw-mods large-crowds: 10,000 visitors can stand in one sixteenth
+            gESPListInstances[row][column] = list.Init(gModLargeCrowds ? tpw::kSpriteStorage : tpw::kOriginalSprites);
             list.mCount = 0;
             const int32_t x0 = row * gESPCellsWide;
             const int32_t y0 = column * gESPCellsHigh;
@@ -1032,6 +1036,12 @@ void ESP_AddHLSpriteFromScript(tagSCRIPT* script) {
     cellX = (cellX >= gESPMinCellX) ? cellX : gESPMinCellX;
     cellZ = (gESPMaxCellZ >= cellZ) ? cellZ : gESPMaxCellZ;
     cellZ = (cellZ >= gESPMinCellZ) ? cellZ : gESPMinCellZ;
+    // TPW_PORT_FIX mods ESP_AddHLSpriteFromScript | Mac: a full sixteenth (0x800) lists no more; the list of sprites on the screen itself has room for 0x20 and is not checked | Port: TPW_MOD_HOOK large_crowds: with the large table of things each list takes what it has room for, that one too | Why: tpw-mods large-crowds, include/LargeCrowdSprites.h
+    if (tpw::LargeThingTable()) {
+        const bool screen = (flags & 0x40000) != 0;
+        const int32_t listed = screen ? gESPGlobalCount : gESPCellCounts[cellX][cellZ];
+        if (listed >= (screen ? gESPGlobalList : gHLSpriteLists[cellX * 4 + cellZ]).mCapacity) return;
+    } else
     if (gESPCellCounts[cellX][cellZ] >= 0x800) return;
 
     const int32_t set = action / 16;

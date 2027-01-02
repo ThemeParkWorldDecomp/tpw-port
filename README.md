@@ -29,7 +29,8 @@ curl -fsSL https://github.com/ThemeParkWorldDecomp/tpw-port/releases/latest/down
 
 ### Linux AppImage
 No install: download `STP-TPW-Launcher-<version>-x86_64.AppImage` from the [latest release](https://github.com/ThemeParkWorldDecomp/tpw-port/releases/latest),
-then `chmod +x` it and run it. Needs glibc 2.35+ (Ubuntu 22.04, Debian 12, Fedora 36 or newer).
+then `chmod +x` it and run it. Needs glibc 2.35+ (Ubuntu 22.04, Debian 12, Fedora 36 or newer). Keep it in a folder of
+your own (not a system folder), and it updates itself (see [Updates](#updates)).
 
 ### Play after install
 
@@ -232,10 +233,15 @@ Mac keys. Windows and Linux: Option is Alt, Control is Ctrl. Tried: checked in p
 
 ### Updates
 
-- Checks GitHub at start, for releases only. Sends nothing about you.
-- Banner: "Version X.Y.Z is out". Update and Relaunch installs it and opens the new version by itself (script installs).
+- Checks GitHub at start, for releases only. Sends nothing about you. Linux needs `curl` or `wget` for it.
+- Banner: "Version X.Y.Z is out". Update and Relaunch installs it and opens the new version by itself (script installs
+  and, since 0.9.0, the AppImage).
   Built by hand: Update opens the release page.
-  Flatpak: run `themepark update`. AppImage: download the new one from the release page.
+  Flatpak: run `themepark update`; without that command (you installed the .flatpak file yourself), download the new one
+  from the release page.
+- AppImage: the new one is checked against the release's SHA256SUMS.txt and takes the old one's place, under the name
+  your file has. If it does not open, the old one comes back. In a folder you cannot write to, or with 0.8.0 or older:
+  download the new one from the release page.
 - Off: Settings, Check for updates. Once: `tpw_launcher --check-updates`.
 - The game never needs the internet.
 
@@ -271,9 +277,10 @@ and the release page's zip and tar.gz install nothing: delete the file or folder
 | + European PC CD (2000 or later pressing) | Theme Park World |
 | US Windows CD 2.0 | Sim Theme Park |
 | European Windows CD | Theme Park World |
-| US Windows CD 1.0 | Patch to 2.0 on Windows, then drop the installed folder with the CD |
+| A Windows CD from before 2.0 (1.0, 1.1) | Drop it with EA's free 2.0 update, `TPPatchTwoEUROAMER20000324a.exe` |
 | + PC Gold bonus CD | 18 Gold rides, 17 updated ones |
 
+The launcher reads the new files out of EA's update and never runs it. Any order, together or one after the other.
 No other patches. A Gold park needs the Gold Edition switch on.
 
 Data folder (files, saves, logs):
@@ -300,8 +307,8 @@ use `build\tpw_launcher.exe 2> log.txt`.
 - Missing or damaged intro film: the game skips it. The others still play.
 - No intro films at all: Skip the intro films stays on.
 - Damaged film: drag in a good copy of either Windows CD.
-- Older pressing: a European PC CD from 2000 or later.
-- First release: patch to 2.0 on Windows.
+- Older than version 2.0: also drop EA's 2.0 update, `TPPatchTwoEUROAMER20000324a.exe`. What neither has is listed.
+- Older European pressing: or a European PC CD from 2000 or later.
 - Damaged `.sam` file: repaired line by line from the original. Your readable edits stay.
 - The original settings never replace a disc.
 
@@ -361,7 +368,7 @@ use `build\tpw_launcher.exe 2> log.txt`.
 - [tpw-decomp](https://github.com/ThemeParkWorldDecomp/tpw-decomp) submodule: the translated game, bugs included.
 - launcher/: the launcher. launcher/net/ is the only internet code.
 - platform/: Mac and Windows shims on SDL3 and OpenGL. platform/vulkan/: the Linux Vulkan renderer.
-- overrides/: 905 fixes, listed in [FIXES.md](FIXES.md).
+- overrides/: 984 fixes, listed in [FIXES.md](FIXES.md).
 - mods/: the [tpw-mods](https://github.com/ThemeParkWorldDecomp/tpw-mods) submodule, via TPW_MOD_HOOK. `-DTPW_MODS_DIR=<folder>` points elsewhere.
 
 ### The Windows build

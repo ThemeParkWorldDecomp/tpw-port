@@ -11,6 +11,7 @@
 // port's fixes, so with it off (or in a build without them) the game sees the game folder alone, as the original does.
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -33,9 +34,13 @@ struct ContentRide {
 constexpr int kContentFirstNumber = 201;
 constexpr int kContentLastNumber = 256;
 
+// A number no ride may have: a saved park that needs the Large crowds mod carries it (kLargeCrowdsRideNumber,
+// include/LargeCrowds.h), so that a game without the mod keeps the park closed.
+constexpr int kLargeCrowdsParkNumber = 209;
+
 // The rides of the content folder `root` (empty if it has none), each with its .sam read, in folder order. A ride is
 // left out, and `refused` (when given) says why in one line each, when its .sam is missing or names no number in
-// kContentFirstNumber..kContentLastNumber, when a ride before it has the same number, or when `gameDir` (when given)
+// kContentFirstNumber..kContentLastNumber, when its number is kLargeCrowdsParkNumber, when a ride before it has the same number, or when `gameDir` (when given)
 // has a folder in its place.
 std::vector<ContentRide> FindContentRides(const std::filesystem::path& root, const std::filesystem::path& gameDir = {},
                                           std::vector<std::string>* refused = nullptr);
@@ -56,6 +61,16 @@ struct ContentMod {
     std::filesystem::path root;    // its content folder (FindContentRides's `root`; it may not exist yet)
 };
 void KnowContentMods(const std::vector<ContentMod>& mods);
+
+// Which mod has which ride numbers or ride types, for MissingRidesText to name the mod of a ride no content folder here
+// has (the launcher tells it the number list of its mods, platform/mods.h's Numbers()).
+struct RideNumberOwner {
+    bool type = false;                 // ride types (a .sam's Info.Id); otherwise ride numbers (Info.DownloadedRideNumber)
+    uint32_t first = 0, last = 0;
+    std::string name;                  // the mod's name
+    bool here = true;                  // this game has the mod, on or off; otherwise it is known by name only
+};
+void KnowRideNumberOwners(const std::vector<RideNumberOwner>& owners);
 
 // The overlaid ride whose folder is the game path split into `parts`, or holds it (matched ignoring case): its folder
 // in the content folder, with the parts below that folder in `rest`. Empty if none.

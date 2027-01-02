@@ -17,6 +17,7 @@
 #include "backend.h"
 #include "draw.h"
 #include "game_settings.h"
+#include "held_park.h"
 #include "text.h"
 #include "texts.h"
 #include "versions.h"
@@ -240,6 +241,14 @@ using ShowLogsFn = bool (*)(const std::string& logsFolder);
 // folder (launcher/main.cpp supplies it).
 using ExportLogsFn = LogsExport (*)(const std::string& logsFolder);
 
+// What a mod does to saved parks, as platform/mods.h's SaveLevel (in its order; launcher/main.cpp converts it).
+enum class ModSaves {
+    kNone,       // a park saved with it on is the same file
+    kValues,     // it opens and plays with the mod off, with some values different
+    kNeedsMod,   // with the mod's things in it, it opens only with the mod on
+    kPermanent   // it is changed for good
+};
+
 // A mod of the launcher's build (platform/mods.h's catalog, which launcher/main.cpp gives the window), as the Mods box
 // shows it. Its switch is launcher.ini's ModKey(id): "1" on, absent or "0" off (the original game).
 struct ModRow {
@@ -251,7 +260,7 @@ struct ModRow {
     std::string category;          // its group in the box (ModCategories), Gameplay when empty or not one of them
     std::string summary;           // one short line under its name; empty: the text's first sentence
     bool editions[3] = {};         // the editions it supports: 0 US, 1 European, 2 Gold (the Gold bonus rides)
-    bool changesSaves = false;     // a game saved with it on differs from the original's
+    ModSaves saves = ModSaves::kNone;   // what it does to saved parks
     std::vector<std::string> conflicts;   // the ids of mods it cannot be on with
     std::string locked;            // why it cannot be on yet (a content mod before the player's own disc is converted:
                                    // launcher/main.cpp), shown in its row; empty when it can. A locked mod shows off and
@@ -334,6 +343,8 @@ public:
     // The update check (updater.h), owned by the window: its banner on the homes, the Settings box's "Check for
     // updates". Null: none of these.
     void SetUpdater(Updater* updater);
+    // What opens the update banner's pages (the release page) in the player's browser. The tests put their own here.
+    void SetOpenUrl(bool (*openUrl)(const char* url)) { openUrl_ = openUrl; }
     // Pointer coordinates are the window's, in points.
     void HandleEvent(const SDL_Event& event);
     // Updates and draws one frame of `width` x `height` points at `scale` pixels per point. Does not present.
@@ -455,6 +466,13 @@ public:
     Rect LanguageRect(int index) const { return settingsOpen_ ? languageRects_[index] : Rect{}; }
     std::vector<LanguageChoice> LanguageChoicesFor(int index) const;
     bool LanguageOfferOpen() const { return !languageOffers_.empty(); }
+    // The box about the last park the game did not open for a mod (held_park.h), over the home, in the last frame:
+    // its title and lines as drawn (empty when it is not shown), and its buttons: "Yes, turn on" (empty when turning mods on
+    // would not open the park) and "Keep off" or "Close".
+    const std::string& HeldParkTitle() const { return heldParkTitle_; }
+    const std::vector<std::string>& HeldParkLines() const { return heldParkLines_; }
+    Rect HeldParkYesRect() const { return heldParkYesRect_; }
+    Rect HeldParkNoRect() const { return heldParkNoRect_; }
     Rect LanguageSwitchRect() const { return languageSwitchRect_; }
     Rect LanguageNotNowRect() const { return languageNotNowRect_; }
     // The question that names a dropped translation whose language is not known (DrawLanguageAsk): whether it is shown,
@@ -474,6 +492,8 @@ public:
     // Its Update button and its text as drawn (cut with an ellipsis when it did not fit), empty when not shown.
     Rect UpdateButtonRect() const { return updateButtonRect_; }
     const std::string& UpdateBannerText() const { return updateBannerText_; }
+    // The notice at the window's foot, while it shows; empty when none does.
+    std::string NoticeText() const { return noticeLeft_ > 0 ? notice_ : std::string(); }
     // What a built update waits for before the launcher closes and relaunches, as the banner says it ("the game has
     // quit"); empty when nothing is under way. Anything the player could lose or be in the middle of counts.
     std::string RelaunchWaitsFor() const;
@@ -564,7 +584,24 @@ public:
         return modsOpen_ && index < modOpenRects_.size() ? modOpenRects_[index] : Rect{};
     }
     std::string ModSummary(size_t index) const;
+    // Who made the mod, "By X", as every row shows it beside the mod's name, open or closed, and where it was drawn.
+    std::string ModCredit(size_t index) const { return index < mods_.size() ? "By " + mods_[index].author : ""; }
+    Rect ModCreditRect(size_t index) const {
+        return modsOpen_ && index < modCreditRects_.size() ? modCreditRects_[index] : Rect{};
+    }
     bool ModExpanded(size_t index) const;
+    // The facts under an opened row's text in the last frame (version, editions, saved games, conflicts), its drawn lines
+    // joined by spaces: all of them, or those in red. Empty for a closed row.
+    std::string ModFactsShown(size_t index, bool red) const {
+        return modsOpen_ && index < modFactsShown_[red].size() ? modFactsShown_[red][index] : std::string();
+    }
+    // What the switch of row `index` asks before it moves to `on`, empty when it asks nothing: turning on a mod parks will
+    // need or are changed by for good, and turning off one parks need (2026-12-31). The mod's name is in it.
+    std::string ModQuestion(size_t index, bool on) const;
+    // The question the Mods box shows now (its row's index, -1 with none), and its two buttons in the last frame.
+    int ModAsked() const { return modsOpen_ ? modAsked_ : -1; }
+    Rect ModAskYesRect() const { return ModAsked() >= 0 ? modAskYesRect_ : Rect{}; }
+    Rect ModAskNoRect() const { return ModAsked() >= 0 ? modAskNoRect_ : Rect{}; }
     // How many mods are on (launcher.ini's mod.<id> keys), and whether the switch of row `index` is.
     int ModsOn() const;
     bool ModOn(size_t index) const { return index < modOn_.size() && modOn_[index]; }
@@ -646,6 +683,7 @@ private:
     void DrawGapHint(const Rect& window);
     int TileButtonRows(int index) const;   // the buttons under a tile's text: What's missing, Customized settings
     void DrawMods(const Rect& window);
+    void SwitchMod(size_t index, bool on);   // keeps the switch in launcher.ini, and moves it once it is kept
     // The Game options section of the Settings box (settings_game.cpp): its height, and drawing it at `y` in `in`.
     float GameOptionsHeight(float rowH);
     void DrawGameOptions(const Rect& in, float& y, float rowH);
@@ -729,6 +767,7 @@ private:
     Rect languageAskField_, languageAskNameRect_;
     std::vector<Rect> languageAskRows_;
     Updater* updater_ = nullptr;
+    bool (*openUrl_)(const char* url) = [](const char* url) { return SDL_OpenURL(url); };
 
     // A drag over the window. It goes to the window as a whole: the importer sorts each file by its content, so no tile
     // or box under the pointer is its target.
@@ -815,10 +854,24 @@ private:
     bool modsShown_ = false;
     std::vector<ModRow> mods_;
     std::vector<bool> modOn_;
+    int modAsked_ = -1;   // the row whose question is open (ModQuestion, for the switch's other side)
+    bool modAskReveal_ = false;   // it was just opened: scroll its buttons into view
+    Rect modAskYesRect_, modAskNoRect_;
     std::string modsMessage_;
+    // The note of the last refused park, read with the mods' rows, and its box: open while the home has nothing else over it.
+    launcher::HeldPark heldPark_;
+    bool HeldParkOpen() const;
+    launcher::HeldParkOffer HeldParkOfferNow() const;
+    void ForgetHeldPark();
+    void ForgetAnsweredPark();
+    void DrawHeldPark(const Rect& w);
+    std::string heldParkTitle_;
+    std::vector<std::string> heldParkLines_;
+    Rect heldParkYesRect_, heldParkNoRect_;
     Rect modsButtonRect_, modsOnRect_, modsBoxRect_, modsDiamondRect_;
     std::vector<Rect> modSwitchRects_;
-    std::vector<Rect> modRowRects_, modOpenRects_;
+    std::vector<Rect> modRowRects_, modOpenRects_, modCreditRects_;
+    std::vector<std::string> modFactsShown_[2];   // ModFactsShown: 0 every line, 1 those in red
     std::vector<std::string> modHeadings_;
     std::vector<Rect> modHeadingRects_;
     std::vector<std::string> modsExpanded_;   // the ids of the rows the player opened

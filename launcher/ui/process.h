@@ -7,6 +7,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tpw::proc {
@@ -19,6 +20,7 @@ struct Options {
     const std::atomic<bool>* cancel = nullptr;   // set to true by another thread: the program is stopped
     std::function<void(const std::string& line)> onLine;   // each output line, as it arrives (without its newline)
     std::string workingDir;          // the program's current folder; empty: this process's (see Spawn)
+    std::vector<std::pair<std::string, std::string>> env;   // Run: set on top of this process's; an empty value: unset
 };
 
 struct Result {

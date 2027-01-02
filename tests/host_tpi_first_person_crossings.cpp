@@ -4,6 +4,8 @@
 // bought, paths laid to their ends or not, the game's own starting fence across them, a queue, the pavement outside the gate.
 // With the hook off, in an original world and in a build with the fixes OFF the original's rule stands: no step from a path
 // onto a footbridge. Every pair of neighbouring cells is asked too, so the one change is that step, in first person alone.
+// In a tunnel the eye also keeps a body's width from the side walls, which stand on the sides of the squares; in an original
+// world it goes to the side itself.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -174,6 +176,7 @@ struct Walk {
     std::set<std::pair<int, int>> cells;  // every cell it stood on
     bool barred = false;                  // it stood on a no-go or water cell
     float lowest = 1e9f, highest = -1e9f; // the eye's height
+    std::vector<std::pair<float, float>> eye;   // where it stood after each frame
     bool Is(int gx, int gy) const { return x == gx && y == gy; }
 };
 
@@ -199,6 +202,7 @@ Walk Hold(int key, float px, float pz, float yaw, int goalX = -1, int goalY = -1
         still = std::fabs(x - gCameraPosition[0]) + std::fabs(z - gCameraPosition[2]) < 0.01f ? still + 1 : 0;
         walk.x = int(gCameraPosition[0] / 10); walk.y = int(gCameraPosition[2] / 10);
         walk.cells.insert({walk.x, walk.y});
+        walk.eye.push_back({gCameraPosition[0], gCameraPosition[2]});
         const int mode = Mode(walk.x, walk.y);
         if (mode == 7 || mode == 5 || mode == 2) walk.barred = true;
         walk.lowest = std::fmin(walk.lowest, gCameraViewPoint.y); walk.highest = std::fmax(walk.highest, gCameraViewPoint.y);
@@ -299,6 +303,76 @@ void Sides(bool bought) {
     }
 }
 
+// How near a walk's eye came to the two sides of a crossing, over its cells from `first` on to `last`.
+float Nearest(const Crossing& c, const Walk& w, int first, int last) {
+    float nearest = 1e9f;
+    for (const auto& eye : w.eye) {
+        const float along = c.alongX ? eye.first : eye.second, across = c.alongX ? eye.second : eye.first;
+        if (along < first * 10.0f || along >= (last + 1) * 10.0f) continue;
+        nearest = std::fmin(nearest, std::fmin(across - c.lane0 * 10.0f, (c.lane0 + 2) * 10.0f - across));
+    }
+    return nearest;
+}
+
+// The eye in a crossing whose side walls stand on the sides of its squares. In the mod's two tunnels they do, the door posts
+// reach 0.35 in and the Polar walls lean up to 1.8 in at the mouths, and what is nearer than about 0.2 to the eye is not
+// drawn: at two units the eye sees every one of those walls. `kept` is what is expected; without it the walk goes to the
+// side itself, as the original's does.
+constexpr float kSeen = 1.8f + 0.2f;
+void Walls(const char* theme, bool bought, bool kept) {
+    const std::string land = std::string(theme) + (bought ? ", land bought, " : ", land not bought, ");
+    if (kept) World(theme, true);
+    for (const Crossing* c : kAll) {
+        NewPark(bought);
+        const auto from = [&](int key, float along, float across, float yaw, int goal = -1, int lane = 0) {
+            return Hold(key, c->alongX ? along : across, c->alongX ? across : along, yaw, goal < 0 ? -1 : c->X(goal, lane), goal < 0 ? -1 : c->Y(goal, lane), true);
+        };
+        const auto apart = [&](const Walk& w, int first, int last, const std::string& what) {
+            const float nearest = Nearest(*c, w, first, last);
+            Check(kept ? nearest >= kSeen && nearest < 5.0f : nearest < 0.01f, land + c->name + what + ": the eye came to " + std::to_string(nearest) + " from the side");
+        };
+        for (const float side : {-1.0f, 1.0f}) {
+            const float middle = (c->lane0 + 1) * 10.0f, edge = middle + side * 10;
+            const int lane = side < 0 ? c->lane0 : c->lane0 + 1;
+            const std::string hand = side < 0 ? ", low side" : ", high side";
+            // Straight at the side from the middle of every cell, forwards and backwards.
+            for (int k = c->first; k <= c->last; ++k) for (const int key : {kUp, kDown}) {
+                const float yaw = (c->alongX ? (side > 0 ? 0.0f : 2 * kQuarter) : side * kQuarter) + (key == kUp ? 0.0f : 2 * kQuarter);
+                const Walk w = from(key, k * 10 + 5.0f, middle, yaw);
+                apart(w, k, k, hand + (key == kUp ? ", straight at it in cell " : ", backwards at it in cell ") + std::to_string(k));
+                // Pressed against it the eye stands still: no shaking.
+                float shake = 0;
+                for (size_t i = w.eye.size() > 20 ? w.eye.size() - 20 : 0; i + 1 < w.eye.size(); ++i)
+                    shake = std::fmax(shake, std::fabs(w.eye[i + 1].first - w.eye[i].first) + std::fabs(w.eye[i + 1].second - w.eye[i].second));
+                Check(shake < 0.01f, land + c->name + hand + ": pressed against the side the eye stands still, moved " + std::to_string(shake));
+            }
+            for (const bool up : {true, false}) {
+                const std::string way = hand + (up ? " up" : " down");
+                const float start = (up ? c->first : c->last + 1) * 10.0f, on = up ? 1.0f : -1.0f;
+                const int far = up ? c->last + 2 : c->first - 2;
+                const float yaw = Yaw(up ? c->Up() : c->Down());
+                // Slides along the side all the way, pushing into it, and comes out at the far mouth.
+                const float turn = side * on * (c->alongX ? -0.3f : 0.3f);
+                const Walk slide = from(kUp, start + on * 5, middle + side * 5, yaw + turn, up ? c->last + 1 : c->first - 1, lane);
+                const int along = c->alongX ? slide.x : slide.y;
+                Check(along == (up ? c->last + 1 : c->first - 1), land + c->name + way + ": slides along the side and out, ended on " + At(slide.x, slide.y));
+                apart(slide, c->first, c->last, way + ", sliding along it");
+                // In at a mouth close to the edge: through, away from the wall within the first cell, and never with a jump.
+                const Walk edgeways = from(kUp, start - on * 15, edge - side * 0.5f, yaw, far, lane);
+                Check(edgeways.Is(c->X(far, lane), c->Y(far, lane)), land + c->name + way + ": in along the edge and through, ended on " + At(edgeways.x, edgeways.y));
+                const float nearest = Nearest(*c, edgeways, up ? c->first + 1 : c->first, up ? c->last : c->last - 1);
+                Check(kept ? nearest >= kSeen : std::fabs(nearest - 0.5f) < 0.01f, land + c->name + way + ": in along the edge, then " + std::to_string(nearest) + " from the side");
+                float jump = 0, stride = 0;
+                for (size_t i = 0; i + 1 < edgeways.eye.size(); ++i) {
+                    const float dx = std::fabs(edgeways.eye[i + 1].first - edgeways.eye[i].first), dz = std::fabs(edgeways.eye[i + 1].second - edgeways.eye[i].second);
+                    stride = std::fmax(stride, c->alongX ? dx : dz); jump = std::fmax(jump, c->alongX ? dz : dx);
+                }
+                Check(jump <= 2.01f * stride, land + c->name + way + ": moved over by at most " + std::to_string(jump) + " in a frame, the walk " + std::to_string(stride));
+            }
+        }
+    }
+}
+
 // The tunnel's two levels once its top is open: a path on the top never joins the mouths, and the walk under it is on the floor.
 void TunnelTop() {
 #if TPW_HOST_TPI_FP_CROSSINGS_FIXED
@@ -318,6 +392,11 @@ void TunnelTop() {
     }
     w = Go(18, 27, kSouth, 18, 31);
     Check(w.Is(18, 31) && w.lowest > 24.0f, "the top's path walks on over the route, ended on " + At(w.x, w.y));
+    // On the top the walk goes to the top's own edge: the route's squares are under it, and its walls with them.
+    for (const int y : {28, 29}) {
+        w = Hold(kUp, 165.0f, y * 10 + 5.0f, Yaw(kWest));
+        Check(gCameraPosition[0] < 160.01f, "the top's edge over the west mouth is reached, x " + std::to_string(gCameraPosition[0]));
+    }
     for (const int y : {28, 29}) {
         Check(MAP_wall_in_way(16, y, kWest, static_cast<NavMode>(2)) == 1, "no step down from the top's path to a mouth");
         Check(MAP_wall_in_way(15, y, kEast, static_cast<NavMode>(2)) == 1, "nor up from the mouth to the top's path");
@@ -451,14 +530,20 @@ int main() {
         Sides(false);
         Sides(true);
         TunnelTop();
+        for (const char* theme : {"arabian", "water", "science"}) for (const bool bought : {false, true}) Walls(theme, bought, true);
+        World("arabian", true);
         Fence(true);
         Unchanged("arabian");
         EveryStep();
         for (const char* theme : {"jungle", "hallow", "space", "fantasy"}) Original(theme, true);
         Fence(false);
         Original("arabian", false);
+        Walls("arabian, the hook off", true, false);
+        World("jungle", true);
+        Walls("jungle", true, false);
     } else {
         Original("arabian", false);
+        Walls("fixes OFF", true, false);
         Fence(false);
     }
     Check(gStandIns == 0, "no unexpected stand-ins");

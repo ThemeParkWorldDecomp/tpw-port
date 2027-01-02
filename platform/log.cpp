@@ -19,16 +19,15 @@ void LogLine(const char* prefix, const char* text) {
     if (!config().logToStderr) return;
     // Windows, started from Explorer: stderr goes into the log file itself (host_win.h CaptureOutputToLog).
     if (gStderrIsLogFile.load(std::memory_order_relaxed) && gLogFileFd.load(std::memory_order_relaxed) >= 0) return;
-    std::fprintf(stderr, "%s%s\n", prefix, text);
+    PrintLine(prefix, text);
 }
 
 void Log(const char* format, ...) {
-    char text[1024];
     va_list args;
     va_start(args, format);
-    std::vsnprintf(text, sizeof text, format, args);
+    const LineText text(format, args);
     va_end(args);
-    LogLine("platform: ", text);
+    LogLine("platform: ", text.c_str());
 }
 
 }  // namespace tpw
@@ -54,25 +53,22 @@ void ULogManager::SetContext(const char* module, const char* file, int32_t line,
 }
 
 void ULogManager::Log(const char* format, ...) {
-    char text[1024];
     va_list args;
     va_start(args, format);
-    std::vsnprintf(text, sizeof text, format, args);
+    const tpw::LineText text(format, args);
     va_end(args);
-    char prefix[160];
-    std::snprintf(prefix, sizeof prefix, "[%s %s:%d] ", gLogModule, gLogFile, gLogLineNumber);
-    tpw::LogLine(prefix, text);
+    const std::string prefix = std::string("[") + gLogModule + " " + gLogFile + ":" + std::to_string(gLogLineNumber) + "] ";
+    tpw::LogLine(prefix.c_str(), text.c_str());
 }
 
 // The main app's UDebug is a no-op in the 2.04b3 build (0x10000e40); the messages are worth
 // seeing in a port, so they are logged.
 void UDebug(const char* format, ...) {
-    char text[1024];
     va_list args;
     va_start(args, format);
-    std::vsnprintf(text, sizeof text, format, args);
+    const tpw::LineText text(format, args);
     va_end(args);
-    tpw::LogLine("debug: ", text);
+    tpw::LogLine("debug: ", text.c_str());
 }
 
 }  // namespace SamsUtilities

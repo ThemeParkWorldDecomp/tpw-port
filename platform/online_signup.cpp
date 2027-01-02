@@ -380,22 +380,20 @@ void Job::Start(const std::string& host, uint16_t port, const Request& request, 
         state_->done = false;
         state_->result = Result{};
     }
-    std::string name(request.name.begin(), request.name.end());
-    for (char& c : name)
-        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) c = '?';
-    const char* what = request.kind == Kind::Signup ? "sign-up of" : request.kind == Kind::ResetCode ? "reset code for"
-                                                                                                    : "new password for";
-    tpw::Log("online: %s \"%s\" sent to %s:%u", what, name.c_str(), host.c_str(), static_cast<unsigned>(port));
+    // Neither the account's name nor its number is in the log: players send it in public.
+    tpw::HideInLog(request.name);
+    const char* what = request.kind == Kind::Signup ? "sign-up" : request.kind == Kind::ResetCode ? "reset code" : "new password";
+    tpw::Log("online: %s sent to %s:%u", what, host.c_str(), static_cast<unsigned>(port));
     std::shared_ptr<State> state = state_;
-    std::thread([state, host, port, request = Request(request), language, name, what]() mutable {
+    std::thread([state, host, port, request = Request(request), language, what]() mutable {
         Result r = Exchange(host, port, request, language, state->stopping);
         Wipe(request);
         if (r.outcome == Outcome::Made && request.kind == Kind::ResetCode)
-            tpw::Log("online: %s \"%s\" answered", what, name.c_str());
+            tpw::Log("online: %s answered", what);
         else if (r.outcome == Outcome::Made)
-            tpw::Log("online: %s \"%s\" done, player %u", what, name.c_str(), static_cast<unsigned>(r.id));
+            tpw::Log("online: %s done", what);
         else
-            tpw::Log("online: %s \"%s\" refused (%d)%s%s", what, name.c_str(), static_cast<int>(r.outcome),
+            tpw::Log("online: %s refused (%d)%s%s", what, static_cast<int>(r.outcome),
                      r.why.empty() ? "" : ": ", r.why.c_str());
         std::lock_guard<std::mutex> lock(state->mutex);
         state->result = std::move(r);

@@ -16,6 +16,7 @@
 #include "ps2_convert.h"
 #include "tpi_content.h"
 #include "tpi_refresh.h"
+#include "ui/held_park.h"
 #include "ui/launcher_ui.h"
 #include "ui/unofficial_language.h"
 #include "ui/texts.h"
@@ -43,6 +44,21 @@ std::string Path(JNIEnv* env, jstring string) {
     env->ReleaseStringChars(string, chars);
     return std::filesystem::path(path).u8string();
 }
+
+// The mod's content, if it has any, is there: it can be turned on.
+bool ModReady(const std::filesystem::path& root, const tpw::mods::Mod& mod) {
+    const auto content = root / "assets" / mod.content;
+    return mod.content.empty() || (mod.content == "ps1" && !tpw::FindContentRides(content).empty()) ||
+           (mod.content == "tpi" && tpw::TpiContentReady(content)) ||
+           (mod.content == "ps2" && tpw::assets::ReadPs2ConverterStamp(root) == tpw::assets::kPs2ConverterVersion);
+}
+
+// What a mod does to saved parks (mod.json's "saves"), which SetupActivity puts in words.
+const char* SavesText(const tpw::mods::Mod& mod) {
+    return mod.saves == tpw::mods::SaveLevel::kNone ? "none"
+        : mod.saves == tpw::mods::SaveLevel::kValues ? "values"
+        : mod.saves == tpw::mods::SaveLevel::kNeedsMod ? "needs-mod" : "permanent";
+}
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_org_tpwport_android_SetupActivity_nativeOptions(
@@ -59,7 +75,8 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_org_tpwport_android_SetupActivity
         std::vector<std::string> rows;
         bool changed = false;
         auto row = [&](const std::string& id, const std::string& title, bool defaultOn, bool available,
-                       const std::string& note, const std::string& refresh = "") {
+                       const std::string& note, const std::string& refresh = "", const std::string& author = "",
+                       const std::string& saves = "") {
             auto found = FindOption(ini, id);
             bool on = found == ini.extra.end() ? defaultOn : found->second == "1";
             if (id == key && available) {
@@ -68,19 +85,17 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_org_tpwport_android_SetupActivity
                 else found->second = on ? "1" : "0";
                 changed = true;
             }
-            rows.insert(rows.end(), {id, title, on ? "1" : "0", available ? "1" : "0", note, refresh});
+            rows.insert(rows.end(), {id, title, on ? "1" : "0", available ? "1" : "0", note, refresh, author, saves});
         };
         if (mods) {
             for (const tpw::mods::Mod& mod : tpw::mods::Catalog()) {
                 const auto content = root / "assets" / mod.content;
-                bool ready = mod.content.empty() || (mod.content == "ps1" && !FindContentRides(content).empty()) ||
-                             (mod.content == "tpi" && TpiContentReady(content)) ||
-                             (mod.content == "ps2" && assets::ReadPs2ConverterStamp(root) == assets::kPs2ConverterVersion);
+                const bool ready = ModReady(root, mod);
                 const bool refresh = (mod.content == "ps1" && launcher::Ps1RidesStale(content, root)) ||
                     (mod.content == "tpi" && (launcher::TpiWorldsStale(content, root) ||
                         (!ready && !FindTpiWorlds(content).empty())));
                 const std::string details = ready ? mod.text : mod.content;
-                row(tpw::mods::Key(mod), mod.name, false, ready, details, refresh ? mod.content : "");
+                row(tpw::mods::Key(mod), mod.name, false, ready, details, refresh ? mod.content : "", mod.author, SavesText(mod));
             }
         } else if (key == ui::kGoldUsKey || key == ui::kGoldEurKey) {
             row(key, "", true, true, "");
@@ -97,6 +112,59 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_org_tpwport_android_SetupActivity
 #endif
         }
         if (!key.empty() && (!changed || !assets::SaveLauncherIni(iniPath, ini, error))) return nullptr;
+        return StringArray(env, rows);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+// The note of the last park the game did not open for a mod (ui/held_park.h). Operation 0 reads it: "on" (turning its mods on
+// opens the park) or "tell", the number of Gold Edition rides, "1" for other rides, then three strings a mod: "off",
+// "blocked" or "absent", its name, and its save level (off) or its content (blocked); no strings when there is nothing to
+// say. 1 turns its mods on and ends the note, 2 ends it. Null when launcher.ini could not be read or written.
+extern "C" JNIEXPORT jobjectArray JNICALL Java_org_tpwport_android_SetupActivity_nativeHeldPark(
+    JNIEnv* env, jclass, jstring dataFolder, jint operation) {
+    using namespace tpw;
+    try {
+        const auto root = std::filesystem::u8path(Path(env, dataFolder));
+        if (env->ExceptionCheck()) return nullptr;
+        assets::LauncherIni ini;
+        std::string error;
+        const auto iniPath = (root / "launcher.ini").u8string();
+        if (!assets::LoadLauncherIni(iniPath, ini, error)) return nullptr;
+        const auto note = FindOption(ini, launcher::kHeldParkKey);
+        if (note == ini.extra.end() || note->second.empty()) return StringArray(env, {});
+        const launcher::HeldPark park = launcher::ReadHeldPark(note->second);
+        const auto& catalog = tpw::mods::Catalog();
+        const auto find = [&](const std::string& id) {
+            return std::find_if(catalog.begin(), catalog.end(), [&](const tpw::mods::Mod& mod) { return mod.id == id; });
+        };
+        const launcher::HeldParkOffer offer = launcher::OfferFor(park, [&](const std::string& id) {
+            const auto mod = find(id);
+            if (mod == catalog.end()) return launcher::HeldMod::kNotHere;
+            if (!ModReady(root, *mod)) return launcher::HeldMod::kCannotTurnOn;
+            const auto kept = FindOption(ini, tpw::mods::Key(*mod));
+            return kept != ini.extra.end() && kept->second == "1" ? launcher::HeldMod::kOn : launcher::HeldMod::kCanTurnOn;
+        });
+        if (operation != 0) {
+            note->second.clear();
+            if (operation == 1 && offer.kind == launcher::HeldParkOffer::Kind::kTurnOn) {
+                for (const std::string& id : offer.off) {
+                    const std::string key = tpw::mods::Key(*find(id));
+                    const auto kept = FindOption(ini, key);
+                    if (kept == ini.extra.end()) ini.extra.emplace_back(key, "1");
+                    else kept->second = "1";
+                }
+            }
+            if (!assets::SaveLauncherIni(iniPath, ini, error)) return nullptr;
+            return StringArray(env, {});
+        }
+        if (offer.kind == launcher::HeldParkOffer::Kind::kNothing) return StringArray(env, {});
+        std::vector<std::string> rows = {offer.kind == launcher::HeldParkOffer::Kind::kTurnOn ? "on" : "tell",
+                                         std::to_string(park.goldRides), park.others ? "1" : "0"};
+        for (const std::string& name : offer.absent) rows.insert(rows.end(), {"absent", name, ""});
+        for (const std::string& id : offer.blocked) rows.insert(rows.end(), {"blocked", find(id)->name, find(id)->content});
+        for (const std::string& id : offer.off) rows.insert(rows.end(), {"off", find(id)->name, SavesText(*find(id))});
         return StringArray(env, rows);
     } catch (...) {
         return nullptr;

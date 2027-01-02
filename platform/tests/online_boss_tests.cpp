@@ -398,6 +398,7 @@ void TestLogin() {
     auto line = LastLine();
     int context = 0;
     boss::Login(&gAuth, 9, u"Pat", u"secret", &context);
+    tpw::Log("online: Pat is in");   // the log does not hold the account's name from here on (main)
     boss::Header h;
     Bytes payload, raw;
     Check(TakeRequest(*line, h, payload, &raw), "login: the request is sent");
@@ -1573,6 +1574,13 @@ int main() {
     boss::Pump();
     Check(tpw::online::lists::HeldLists().empty() && tpw::ArenaLiveBytes() == live, "every list's strings are given back");
 
+    // Players send the log in public: no account's or park's name, e-mail or password is in it.
+    const std::string log = ReadLog();
+    Check(log.find("online: <account> is in\n") != std::string::npos && log.find("Pat is in") == std::string::npos,
+          "the log: the account's name is hidden");
+    for (const char* theirs : {"park.lay", "no such park", "My Park", "Test City", "a-very-long-address", "secret", "Tester", "Owner"})
+        Check(log.find(theirs) == std::string::npos, std::string("the log does not hold ") + theirs);
+    Check(log.find("online: the park to publish is not there\n") != std::string::npos, "the log: a missing park to publish");
     tpw::CloseLogFile();
     fs::remove_all(root, ec);
     std::printf("online_boss: %d checks, %d failures\n", gChecks, gFailures);

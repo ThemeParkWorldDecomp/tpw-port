@@ -131,7 +131,7 @@ void CStaffDB::EnforceCap() {
     }
 }
 
-// TPW_PORT_FIX mods StaffCapsHold | Mac: (none): the caps on the staff always hold | Port: TPW_MOD_HOOK unlimited_staff (gModUnlimitedStaff, include/StaffHiring.h): says when they hold with the mod on: in the online game, and once the park holds 8192 things | Why: tpw-mods unlimited-staff, contributed by CornyDonkeh
+// TPW_PORT_FIX mods StaffCapsHold | Mac: (none): the caps on the staff always hold | Port: TPW_MOD_HOOK unlimited_staff (gModUnlimitedStaff, include/StaffHiring.h): says when they hold with the mod on: in the online game, and once the park's table of things is down to its reserve (include/ThingTable.h) | Why: tpw-mods unlimited-staff, contributed by CornyDonkeh
 namespace {
 // Whether the original's caps on the staff hold: always with the unlimited-staff mod off, in the online game, and once the
 // park holds so many things that the world's table could fill up (include/StaffHiring.h).
@@ -140,7 +140,7 @@ bool StaffCapsHold() {
     int32_t things = 0;
     for (auto id = gWorld->GetUsedThingHead(); id.mIndex != kNoStaffThing;
          id = gWorld->GetNextUsedThing(static_cast<CThing*>(gThingArray[id.mIndex].mThing))) {
-        if (++things >= kUnlimitedStaffThings) return true;
+        if (++things >= tpw::ThingsBeforeReserve()) return true;
     }
     return false;
 }

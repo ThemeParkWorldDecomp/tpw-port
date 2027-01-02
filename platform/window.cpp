@@ -32,6 +32,7 @@
 #include <string>
 #include <vector>
 
+#include "device_name.h"
 #include "fit.h"
 #include "gfx.h"
 #include "guest_panel.h"
@@ -382,7 +383,8 @@ static SDL_DisplayID ChooseDisplay() {
     for (int i = 0; i < count; ++i) {
         const char* name = SDL_GetDisplayName(displays[i]);
         const std::string shown = name != nullptr ? name : "";
-        tpw::Log("display %d: \"%s\"%s", i, shown.c_str(), displays[i] == SDL_GetPrimaryDisplay() ? " (main)" : "");
+        tpw::Log("display %d: \"%s\"%s", i, tpw::DeviceNameForLog(name).c_str(),
+                 displays[i] == SDL_GetPrimaryDisplay() ? " (main)" : "");
         if (wanted.empty() || chosen != 0) continue;
         const bool byIndex = !wanted.empty() && std::all_of(wanted.begin(), wanted.end(), ::isdigit) &&
                              std::atoi(wanted.c_str()) == i;
@@ -393,7 +395,7 @@ static SDL_DisplayID ChooseDisplay() {
         if (byIndex || byName || builtin) chosen = displays[i];
     }
     if (!wanted.empty() && chosen == 0) {
-        tpw::Log("--display \"%s\": no such screen; using SDL's choice", tpw::config().display.c_str());
+        tpw::Log("--display \"%s\": no such screen; using SDL's choice", tpw::DeviceNameForLog(tpw::config().display.c_str()).c_str());
     }
     SDL_free(displays);
     return chosen;
@@ -410,7 +412,7 @@ static void PlaceOnChosenDisplay(SDL_Window* window, SDL_DisplayID chosen) {
     }
     const SDL_DisplayID now = SDL_GetDisplayForWindow(window);
     const char* nowName = now != 0 ? SDL_GetDisplayName(now) : nullptr;
-    tpw::Log("window on display \"%s\"", nowName != nullptr ? nowName : "?");
+    tpw::Log("window on display \"%s\"", tpw::DeviceNameForLog(nowName).c_str());
 }
 
 // The fit could not be kept (no framebuffer objects): back to the old window, as large as the game in points (out of
@@ -446,7 +448,7 @@ static void LogFullScreen() {
     const SDL_DisplayID now = SDL_GetDisplayForWindow(gWindow.sdl);
     const char* name = now != 0 ? SDL_GetDisplayName(now) : nullptr;
     tpw::Log("fullscreen: %dx%d points (%dx%d pixels) on \"%s\"", pointsWide, pointsHigh, pixelsWide, pixelsHigh,
-             name != nullptr ? name : "?");
+             tpw::DeviceNameForLog(name).c_str());
 }
 
 // With the fit: sizes the window for the game's resolution and the screen it is on, and centres it there. The window's
@@ -490,7 +492,8 @@ static void RefitWindow() {
     const char* name = SDL_GetDisplayName(display);
     tpw::Log("fit: game %dx%d in a %dx%d-point window (%dx%d pixels, scale %.2f) on \"%s\"", gFit.gameWide, gFit.gameHigh,
              fit.pointsWide, fit.pointsHigh, pixelsWide, pixelsHigh,
-             gFit.gameWide > 0 ? static_cast<double>(pixelsWide) / gFit.gameWide : 0.0, name != nullptr ? name : "?");
+             gFit.gameWide > 0 ? static_cast<double>(pixelsWide) / gFit.gameWide : 0.0,
+             tpw::DeviceNameForLog(name).c_str());
 }
 
 // ---- Window Manager --------------------------------------------------------------------

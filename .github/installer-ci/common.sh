@@ -134,7 +134,7 @@ fake_build_files() {
         $'\t@sh launcher/fake_build.sh "$(BUILD)"' >"$FAKE/Makefile"
     cat >"$FAKE/launcher/fake_build.sh" <<'EOF'
 #!/bin/sh
-# The stand-in build: TPW_FAKE_BUILD=slow hangs after half a build, =fail fails like a compiler, else it makes the launcher.
+# The stand-in build: TPW_FAKE_BUILD=slow hangs after half a build, =fail fails like a compiler, =full as on a full disk, else it makes the launcher.
 build=$1
 v=$(cat launcher/VERSION.txt)
 echo "==> building version $v (${TPW_FAKE_BUILD:-ok})"
@@ -146,6 +146,12 @@ case "${TPW_FAKE_BUILD:-ok}" in
         ;;
     fail)
         echo "fake compiler error: expected ';'"
+        exit 2
+        ;;
+    full)   # as a disk that ran full: the build fails, and its exit code cannot be written either
+        chmod 444 "$build/../.last-build-status" 2>/dev/null
+        chmod 555 "$build/.."
+        echo "fake compiler error: no space left on device"
         exit 2
         ;;
     empty)
@@ -201,6 +207,16 @@ failed_switch() { # OUT VERSION
     cp "$C/info-before" "$DIR/build-next/install-info.txt"
 }
 
+# The launcher of the case's own release is built with TPW_UPDATE_TEST_HOOKS (CMakeLists.txt): only such a build asks
+# another program than curl (TPW_NET_CURL) and keeps TPW_INSTALL_REPO, which press_update below needs. A launcher given
+# to players has neither. For the release's commit: the caller commits it.
+hooks_on() { # REPO
+    sed 's/^\( *option(TPW_UPDATE_TEST_HOOKS .*\) OFF)$/\1 ON)/' "$1/CMakeLists.txt" >"$C/cmakelists" || bad "cannot read the release's CMakeLists.txt"
+    grep -q '^ *option(TPW_UPDATE_TEST_HOOKS .* ON)$' "$C/cmakelists" || bad "the release's CMakeLists.txt has no TPW_UPDATE_TEST_HOOKS to turn on"
+    cat "$C/cmakelists" >"$1/CMakeLists.txt"
+    git -C "$1" add CMakeLists.txt
+}
+
 # The real launcher of DIR/build (a real build) hears of the release VERSION (a stand-in for curl answers as GitHub does)
 # and its "Update and Relaunch" is pressed in its window (SDL's dummy video: no screen needed). An earlier check had found
 # VERSION too, so the button is there from the first frame; it takes a press once this start's check is done, so the
@@ -245,6 +261,25 @@ press_update() { # VERSION
     expect_in "$DIR/build-prev/install-info.txt" "version=$old"
     [ ! -e "$DIR/build-next" ] || bad "the press left a build-next"
     expect_eq "starts of the new launcher" "$(launch_count "$DIR" "STP/TPW Launcher v$1 args= cwd=$DIR")" 1
+}
+
+# ---- a launcher or a game that is open
+
+# A process whose command line is "PROGRAM ARGS...", for a minute (or OPEN_FOR seconds); its id in $openpid. Back once ps
+# shows it under that name: what looks for open programs right after could be there first.
+open_as() { # PROGRAM [ARGS]
+    bash -c 'exec -a "$1" sleep "$2"' bash "$*" "${OPEN_FOR:-60}" &
+    openpid=$!
+    for _ in $(seq 100); do
+        case "$(ps -ww -o command= -p "$openpid")" in "$1"*) return 0 ;; esac
+        sleep 0.1
+    done
+    bad "the stand-in for $1 did not start"
+}
+
+close_it() { # PID
+    kill "$1" 2>/dev/null
+    wait "$1" 2>/dev/null
 }
 
 # ---- looking at what is there
@@ -614,6 +649,12 @@ case_buildfail() {
     run_file "$C/o4" "$DIR/source/install.sh" --update --stage --dir "$DIR"
     fail_run "$C/o4" 'The build failed'
     check_build "$DIR" 0.0.1 stable
+    # a disk that runs full: the exit code of the step before must not stand for this one ("made no tpw_launcher")
+    export TPW_FAKE_BUILD=full
+    run_line "$C/o4b" --no-launch
+    chmod 755 "$DIR"
+    fail_run "$C/o4b" 'The build failed'
+    check_build "$DIR" 0.0.1 stable
     unset TPW_FAKE_BUILD
     run_line "$C/o5" --no-launch
     ok_run "$C/o5" 0.0.2
@@ -665,6 +706,32 @@ case_interrupt() {
     no_slow_left
     check_build "$DIR" 0.0.1 stable
     check_new_shell "$DIR" 0.0.1
+
+    # the filter of the build's log waits in id until the installer has listed what it is to end, and only then starts awk
+    note "TERM while the build's log is being opened"
+    mkdir -p "$C/late"
+    # shellcheck disable=SC2016  # for the shims' own shells
+    printf '%s\n' '#!/bin/sh' 'if grep -q "^STEP 3/6" "$TPW_SHIM/out"; then' '    : >"$TPW_SHIM/held"' '    for _ in $(seq 300); do' \
+        '        [ -e "$TPW_SHIM/listed" ] && break' '        sleep 0.1' '    done' 'fi' 'PATH=$TPW_SHIM_PATH exec id "$@"' >"$C/late/id"
+    # shellcheck disable=SC2016
+    printf '%s\n' '#!/bin/sh' 'out=$(PATH=$TPW_SHIM_PATH ps "$@")' 'if [ -e "$TPW_SHIM/held" ] && [ ! -e "$TPW_SHIM/listed" ]; then' \
+        '    : >"$TPW_SHIM/listed"' '    sleep 2' 'fi' 'printf "%s\n" "$out"' >"$C/late/ps"
+    chmod 755 "$C/late/id" "$C/late/ps"
+    local path=$PATH
+    TPW_SHIM=$C/late TPW_SHIM_PATH=$path PATH=$C/late:$path start_slow_install "$C/late/out" --no-launch
+    for _ in $(seq 120); do
+        [ -e "$C/late/held" ] && break
+        sleep 0.5
+    done
+    kill -TERM "$PID"
+    wait "$PID"
+    RC=$?
+    no_slow_left
+    cat "$C/late/out"
+    [ -e "$C/late/listed" ] || bad "the stop did not come while the log's filter was starting"
+    fail_run "$C/late/out" 'Stopped before it finished'
+    check_build "$DIR" 0.0.1 stable
+
     run_line "$C/o3" --no-launch
     ok_run "$C/o3" 0.0.2
     check_build "$DIR" 0.0.2 stable
@@ -706,6 +773,62 @@ case_interrupt() {
     # a swap with a half-made build-next must refuse it
     run_file "$C/o7" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
     check_build "$DIR" 0.0.3 stable
+
+    # an mv that ends the script right after build has become build-prev, where there is no DIR/build
+    mkdir -p "$C/shim"
+    # shellcheck disable=SC2016  # for the shim's own shell
+    printf '#!/bin/sh\n/bin/mv "$@" || exit 1\ncase "$2" in */build-prev) kill "-$TPW_SHIM_SIGNAL" "$PPID" ;; esac\n' >"$C/shim/mv"
+    chmod 755 "$C/shim/mv"
+    note "TERM between the two moves of the switch"
+    fake_release 0.0.5
+    run_file "$C/o8" "$DIR/source/install.sh" --update --stage --dir "$DIR"
+    ok_run "$C/o8" 0.0.5
+    TPW_SHIM_SIGNAL=TERM PATH=$C/shim:$PATH run_file "$C/o9" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    fail_run "$C/o9" 'Stopped before it finished'
+    [ -d "$DIR/build" ] || bad "a switch stopped between its two moves left no launcher in $DIR/build"
+    check_build "$DIR" 0.0.3 stable
+    check_new_shell "$DIR" 0.0.3
+
+    note "KILL between the two moves of the switch"
+    TPW_SHIM_SIGNAL=KILL PATH=$C/shim:$PATH run_file "$C/o10" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    { [ ! -e "$DIR/build" ] && [ -d "$DIR/build-prev" ]; } || bad "the switch was not ended between its two moves"
+    check_new_shell "$DIR" 0.0.3
+    check_build "$DIR" 0.0.3 stable
+    run_line "$C/o11" --no-launch
+    ok_run "$C/o11" 0.0.5
+    check_build "$DIR" 0.0.5 stable
+
+    # git's own filter, slow on the last file: the kill comes with some files of the new version there and git's lock held
+    note "KILL while the source of 0.0.6 is unpacked"
+    printf 'zz-last.txt filter=slow\n' >"$DIR/source/.git/info/attributes"
+    git -C "$DIR/source" config filter.slow.smudge 'sleep 603; cat'
+    printf 'the last file\n' >"$FAKE/zz-last.txt"
+    printf '# of 0.0.6\n' >>"$FAKE/Makefile"
+    git_f add -A
+    fake_release 0.0.6
+    sh "$DIR/source/install.sh" --update --stage --dir "$DIR" >"$C/o12" 2>&1 </dev/null &
+    PID=$!
+    for _ in $(seq 120); do
+        [ -f "$DIR/source/.git/index.lock" ] && grep -q '^# of 0\.0\.6$' "$DIR/source/Makefile" && break
+        sleep 0.5
+    done
+    kids=$(descendants "$PID")
+    # shellcheck disable=SC2086  # one number per word
+    kill -9 "$PID" $kids 2>/dev/null
+    wait "$PID" 2>/dev/null
+    [ -f "$DIR/source/.git/index.lock" ] || bad "the kill did not come while git unpacked the source"
+    git -C "$DIR/source" config filter.slow.smudge cat
+    check_build "$DIR" 0.0.5 stable
+    run_file "$C/o13" "$DIR/source/install.sh" --update --stage --dir "$DIR"
+    ok_run "$C/o13" 0.0.6
+    run_file "$C/o14" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    check_build "$DIR" 0.0.6 stable
+    expect_eq "the marker of the half checkout" "$(ls "$DIR/source/.git/tpw-checkout" 2>/dev/null)" ""
+    # with nothing ended half way, a player's own change in the source still stops an update
+    fake_release 0.0.7
+    printf 'mine\n' >>"$DIR/source/Makefile"
+    run_file "$C/o15" "$DIR/source/install.sh" --update --stage --dir "$DIR"
+    fail_run "$C/o15" 'The source folder has changes of its own'
     snap "$DATA" >"$C/data-after.txt"
     cmp -s "$C/data-before.txt" "$C/data-after.txt" || bad "the data folder was changed"
 }

@@ -18,6 +18,7 @@
 #include "MainWindowCallback.h"
 #include "platform/macdoze.h"
 #include "ThingReceivers.h"
+#include "ThingTable.h"
 #include "TPGlobals.h"
 #include "TPMain.h"
 #include "TPString.h"
@@ -302,7 +303,7 @@ void ReadPark() {
     gUnsaved = gFileBehind = gOnlyNew = false;
     gLaterTurn.clear();
     ReadZones();
-    for (int32_t id = 1; id < kThingArraySize; ++id) {
+    for (int32_t id = 1; id < gThingTableLimit; ++id) {
         const auto* const thing = static_cast<const uint8_t*>(gThingArray[id].mThing);
         if (thing == nullptr || std::find(std::begin(kKinds), std::end(kKinds), thing[2]) == std::end(kKinds)) continue;
         Worker worker = {id, thing[2], 0};

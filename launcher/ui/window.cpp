@@ -15,6 +15,7 @@
 
 #include "theme.h"
 #include "updater.h"
+#include "log_file.h"
 #include "path_text.h"
 
 namespace tpw::ui {
@@ -26,13 +27,12 @@ void (*gLog)(const char* line) = nullptr;
 
 // One report line of the window, printf style, to WindowPlacement::log or stderr.
 __attribute__((format(printf, 1, 2))) void Report(const char* format, ...) {
-    char text[1024];
     va_list args;
     va_start(args, format);
-    std::vsnprintf(text, sizeof text, format, args);
+    const tpw::LineText text(format, args);
     va_end(args);
-    if (gLog != nullptr) gLog(text);
-    else std::fprintf(stderr, "%s\n", text);
+    if (gLog != nullptr) gLog(text.c_str());
+    else tpw::PrintLine("", text.c_str());
 }
 
 // The frame just drawn (before it is presented), saved as frame-NNNN.bmp when it differs from the one before it, as the
@@ -332,7 +332,7 @@ WindowOutcome RunLauncherWindow(ImportBackend& backend, LaunchChoice& choice, st
             // Play: this frame, before it is presented, is what the Starting screen dims (its backend is gone by then).
             if (play) behind = TakePicture(renderer);
             SDL_RenderPresent(renderer);
-            ++drawn;
+            if (++drawn == 1) updater.Shown();
             if (play) {
                 outcome = WindowOutcome::Play;
                 running = false;

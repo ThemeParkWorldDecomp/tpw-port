@@ -20,6 +20,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -42,6 +43,7 @@
 #endif
 
 using namespace tpw::ui;
+namespace launcher = tpw::launcher;
 using tpw::assets::Edition;
 using tpw::assets::EditionStatus;
 using tpw::assets::ImportProgress;
@@ -498,7 +500,16 @@ struct Shot {
     std::function<void(LauncherUi&, FakeBackend&, const std::function<void(int)>&)> drive;   // frames(n)
     LauncherUi::Screen screen = LauncherUi::Screen::Home;
     std::string update;   // the update check's state (MakeUpdater), empty: no update check
+    bool script = true;   // an install of the install script; false: the Flatpak below
+    update::FlatpakCopy flatpak = {};
 };
+
+// The release page's opening: the page asked for, never a browser.
+std::string gOpened;
+bool FakeOpenUrl(const char* url) {
+    gOpened = url;
+    return true;
+}
 
 // The About box's Export logs: a scripted export that counts its calls and says ok or not.
 int gExportCalls = 0;
@@ -596,11 +607,23 @@ bool gSwitchStarts = true;       // false: they do not start
 // An update check (updater.h) brought to `state` with no internet and no script, as the window would have it: "found"
 // (version 0.0.9 is out), "offline" (found on an earlier launch, Update pressed with no answer now), "staging" (the
 // script on its third step, until the updater goes), "staged" or "failed". "first": nothing found yet (the home as a first
-// launch has it). `script` false: not an install of the install script.
-std::unique_ptr<Updater> MakeUpdater(FakeBackend& b, const std::string& state, bool script = true) {
+// launch has it). `script` false: not an install of the install script, but the Flatpak when `flatpak` says so. `image`: an
+// AppImage of this file instead, whose "switch" is the rename that puts the new one in its place
+// (appimage_update_tests.cpp has the rest of it).
+std::unique_ptr<Updater> MakeUpdater(FakeBackend& b, const std::string& state, bool script = true,
+                                     const std::string& image = "", const update::FlatpakCopy& flatpak = {}) {
     update::Current current;
     current.version = "0.0.3";
-    if (script) current.install.dir = "/Users/player/Applications/STP-TPW-Launcher";
+    current.flatpak = flatpak;
+    {   // an earlier updater's relaunch goes, with its locks
+        appimage::Relaunch before;
+        appimage::TakeRelaunch(before);
+    }
+    if (!image.empty()) {
+        current.image.appImage = current.image.canUpdate = true;
+        current.image.file = image;
+        current.image.identity = appimage::Identify(image);
+    } else if (script) current.install.dir = "/Users/player/Applications/STP-TPW-Launcher";
     UpdaterHooks hooks;
     hooks.spawn = [](const std::vector<std::string>&, const std::string&, std::string& err) {   // never the real script
         ++gSwitches;
@@ -638,6 +661,32 @@ std::unique_ptr<Updater> MakeUpdater(FakeBackend& b, const std::string& state, b
         return r;
     };
     hooks.exists = [](const std::string&) { return true; };
+    hooks.image.text = [](const std::string&, const std::string& name, const tpw::net::Limits&) {
+        tpw::net::Download d;
+        d.ok = name == "SHA256SUMS.txt";   // the SHA-256 of an empty file
+        d.body = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  STP-TPW-Launcher-0.0.9-x86_64.AppImage\n";
+        return d;
+    };
+    hooks.image.file = [state](const std::string&, const std::string&, const std::string&, const tpw::net::Limits& limits) {
+        while (state == "staging" && !limits.cancel->load()) SDL_Delay(5);
+        tpw::net::Download d;
+        d.ok = state != "staging" && state != "failed";
+        if (!d.ok) d.problem = state == "failed" ? tpw::net::Download::Problem::Network : tpw::net::Download::Problem::Stopped;
+        return d;
+    };
+    hooks.image.link = [](const std::string&, const std::string&, std::string&) { return true; };
+    hooks.image.rename = [](const std::string&, const std::string&, std::string& err) {
+        ++gSwitches;
+        if (!gSwitchStarts) err = "no such file";
+        return gSwitchStarts;
+    };
+    hooks.image.run = [](const tpw::proc::Options&) {
+        tpw::proc::Result r;
+        r.started = true;
+        r.exitCode = 0;
+        r.output = "STP/TPW Launcher v0.0.9\n";
+        return r;
+    };
     if (state == "offline") {
         b.settings[kUpdateFoundKey] = "0.0.9";
         b.settings[kUpdateLastCheckKey] = std::to_string(static_cast<long long>(std::time(nullptr)));
@@ -647,7 +696,8 @@ std::unique_ptr<Updater> MakeUpdater(FakeBackend& b, const std::string& state, b
         for (int i = 0; i < 2000; ++i) {
             updater->Poll();
             const Updater::Phase p = updater->CurrentPhase();
-            if (staging ? p == Updater::Phase::Staging && updater->StepText().find("step 3") != std::string::npos
+            if (staging ? p == Updater::Phase::Staging &&
+                              updater->StepText().find(image.empty() ? "step 3" : "step 1") != std::string::npos
                         : p != Updater::Phase::Checking && p != Updater::Phase::Probing && p != Updater::Phase::Staging)
                 return;
             SDL_Delay(2);
@@ -682,7 +732,8 @@ void Render(const std::string& dir, const Shot& shot, int scale) {
         Check(ui.Ok(), label + ": fonts: " + ui.Error());
         std::unique_ptr<Updater> updater;   // goes before the window it is shown in
         if (!shot.update.empty()) {
-            updater = MakeUpdater(backend, shot.update);
+            updater = MakeUpdater(backend, shot.update, shot.script, "", shot.flatpak);
+            ui.SetOpenUrl(FakeOpenUrl);
             ui.SetUpdater(updater.get());
         }
         auto step = [&](float dt) {
@@ -749,6 +800,7 @@ ModRow EnableStrikes() {
                "it. Strikes still need a park older than 24 months and staff with a real grievance. The advisor also gives the two "
                "strike messages the original never used: a last warning a week before a strike, and word when a strike is over.";
     row.editions[0] = row.editions[1] = row.editions[2] = true;
+    row.saves = ModSaves::kValues;
     return row;
 }
 ModRow StaffCrossBridges() {
@@ -763,6 +815,7 @@ ModRow StaffCrossBridges() {
                "the original they only crossed one when sent to a job on the other side. A bridge outside a worker's patrol "
                "area is still never taken.";
     row.editions[0] = row.editions[1] = row.editions[2] = true;
+    row.saves = ModSaves::kValues;
     return row;
 }
 // A content mod (mod.json's "content") before the player's own disc is converted: locked, as launcher/main.cpp gives it.
@@ -776,7 +829,7 @@ ModRow Ps1Rides() {
     row.author = "TPW Decomp";
     row.text = "Adds the rides only the PlayStation edition had, converted from your own PlayStation disc.";
     row.editions[0] = row.editions[1] = row.editions[2] = true;
-    row.changesSaves = true;
+    row.saves = ModSaves::kNeedsMod;
     row.locked = ContentModLockedText("ps1");
     row.content = "ps1";
     return row;
@@ -801,7 +854,7 @@ ModRow TpiWorlds() {
     row.author = "TPW Decomp";
     row.text = "Adds SimCoaster AKA Theme Park Inc's three worlds and their rides, converted from your own SimCoaster AKA Theme Park Inc disc.";
     row.editions[0] = row.editions[1] = row.editions[2] = true;
-    row.changesSaves = true;
+    row.saves = ModSaves::kNeedsMod;
     row.locked = ContentModLockedText("tpi");
     row.content = "tpi";
     return row;
@@ -834,6 +887,7 @@ ModRow SecondActs() {
                "(Lost Kingdom), and the orange alien and the purple monster (Space Zone). With the mod on, each act is the "
                "first or the second at random. Both last as long and cheer visitors alike.";
     row.editions[0] = row.editions[1] = row.editions[2] = true;
+    row.saves = ModSaves::kValues;
     return row;
 }
 ModRow Ps2Characters() {
@@ -868,8 +922,23 @@ ModRow NoStrikes() {
     row.author = "A tester";
     row.text = "Staff never strike.";
     row.editions[1] = true;
-    row.changesSaves = true;
+    row.saves = ModSaves::kValues;
     row.conflicts = {"enable-strikes"};
+    return row;
+}
+
+// A made-up mod that changes parks for good.
+ModRow NewCapacities() {
+    ModRow row;
+    row.id = "new-capacities";
+    row.name = "New capacities";
+    row.category = "Gameplay";
+    row.summary = "Rides hold more visitors.";
+    row.version = "0.1.0";
+    row.author = "A tester";
+    row.text = "Every ride of a park is given a larger capacity.";
+    row.editions[0] = row.editions[1] = row.editions[2] = true;
+    row.saves = ModSaves::kPermanent;
     return row;
 }
 
@@ -1724,6 +1793,52 @@ std::vector<Shot> Shots() {
     shots.push_back({"45-mods-no-category", metric::kStartWidth, metric::kStartHeight, allModsOn,
                      openRows({EnableStrikes(), NoStrikes(), SecondActs()}, {}), Screen::Home, {}});
 
+    // What a mod does to saved parks: the question before a mod that parks will need goes on or off, and before one that
+    // changes them for good goes on; and the line of each level in an opened row. In both sizes of the window.
+    const std::vector<ModRow> levels = {Ps1RidesConverted(), Ps2Characters(), EnableStrikes(), NewCapacities()};
+    const auto pressSwitch = [levels](size_t index) {
+        return [levels, index](LauncherUi& ui, FakeBackend&, const std::function<void(int)>& frames) {
+            ui.SetMods(levels);
+            ui.ShowMods(true);
+            frames(1);
+            ClickAt(ui, ui.ModSwitchRect(index), frames);
+            ui.HandleEvent(MotionEvent(4, 4));
+            frames(20);
+        };
+    };
+    const auto ridesOn = [](FakeBackend& b) {
+        FillEverything(b);
+        b.settings[ModKey("ps1-rides")] = "1";
+    };
+    for (const bool smallest : {false, true}) {
+        const int w = static_cast<int>(smallest ? metric::kMinWidth : metric::kStartWidth);
+        const int h = static_cast<int>(smallest ? metric::kMinHeight : metric::kStartHeight);
+        const std::string end = smallest ? "-smallest" : "";
+        shots.push_back({"46-mods-ask-on" + end, w, h, FillEverything, pressSwitch(0), Screen::Home, {}});
+        shots.push_back({"46-mods-ask-off" + end, w, h, ridesOn, pressSwitch(0), Screen::Home, {}});
+        shots.push_back({"46-mods-ask-permanent" + end, w, h, FillEverything, pressSwitch(3), Screen::Home, {}});
+        const char* names[] = {"needs-mod", "none", "values", "permanent"};
+        for (size_t i = 0; i < 4; ++i)
+            shots.push_back({std::string("46-mods-level-") + names[i] + end, w, h, FillEverything, openRows({levels[i]}, {0}),
+                             Screen::Home, {}});
+        // and the offer for a park the game did not open for its mods
+        const auto held = [&](const char* name, const std::string& note, const std::vector<ModRow>& mods) {
+            shots.push_back({std::string("46-held-park-") + name + end, w, h,
+                             [note](FakeBackend& b) {
+                                 FillEverything(b);
+                                 b.settings[launcher::kHeldParkKey] = note;
+                             },
+                             [mods](LauncherUi& ui, FakeBackend&, const std::function<void(int)>& frames) {
+                                 ui.SetMods(mods);
+                                 frames(20);
+                             },
+                             Screen::Home, {}});
+        };
+        held("one", "ps1-rides;;0;0", {Ps1RidesConverted()});
+        held("two", "ps1-rides|tpi-worlds;;2;0", {Ps1RidesConverted(), TpiWorldsConverted()});
+        held("cannot", "ps1-rides|tpi-worlds;Luxury spas;2;1", {Ps1Rides(), TpiWorldsConverted()});
+    }
+
     // The update banner under the title (updater.h), in the smallest window: on the home with the drop field (whose
     // icon makes room for it) and on the all-confirmed one.
     shots.push_back({"22-update-found-smallest", metric::kMinWidth, metric::kMinHeight, nullptr, nullptr, Screen::Home,
@@ -1738,6 +1853,14 @@ std::vector<Shot> Shots() {
                      Screen::Home, "staged"});
     shots.push_back({"27-update-failed-smallest", metric::kMinWidth, metric::kMinHeight, FillEverything, nullptr,
                      Screen::Home, "failed"});
+    // The Flatpak's Update button pressed: how to update it, by the themepark command and without it.
+    const auto pressUpdate = [](LauncherUi& ui, FakeBackend&, const std::function<void(int)>& frames) {
+        ClickAt(ui, ui.UpdateButtonRect(), frames);
+    };
+    shots.push_back({"28-update-flatpak-command-smallest", metric::kMinWidth, metric::kMinHeight, FillEverything,
+                     pressUpdate, Screen::Home, "found", false, {"io.github.ThemeParkWorldDecomp.Launcher", true}});
+    shots.push_back({"28-update-flatpak-by-hand-smallest", metric::kMinWidth, metric::kMinHeight, FillEverything,
+                     pressUpdate, Screen::Home, "found", false, {"io.github.ThemeParkWorldDecomp.Launcher", false}});
 
     // The Settings box's Online server field (launcher_ui.h kOnlineServerKey) at the box's end: empty, the automatic
     // address greyed in it; and a value that is not a host being typed, with the line saying why it is not used.
@@ -1984,11 +2107,14 @@ void CheckWindowsTexts() {
     Check(LooksLikeFirstRelease(first, before), "the first release is recognised");
     Check(!LooksLikeOlderPressing(first, before), "the first release is not an older European pressing");
     ResultText fr = DescribeResult(first, before);
-    CheckEq(fr.headline, "First release, " + NeededCount(usPc) + " confirmed", "first release headline");
+    CheckEq(fr.headline, "Older than version 2.0, " + NeededCount(usPc) + " confirmed", "first release headline");
     Check(!fr.good && fr.lines.size() >= 3 &&
-              fr.lines[1] == "Install it on Windows, apply EA's official v2.0 patch, then drag in the installed game "
-                             "folder together with the CD (the music and films stay on the CD).",
-          "first release: install, patch, then drop the installed folder with the CD");
+              fr.lines[1] == "To complete it, also drop EA's free 2.0 update, TPPatchTwoEUROAMER20000324a.exe. The "
+                             "launcher reads it and never runs it.",
+          "first release: drop EA's 2.0 update too");
+    for (const std::string& line : fr.lines)
+        Check(line.find("drop the US Windows CD") == std::string::npos && line.find("http") == std::string::npos,
+              "first release: never the disc just dropped, and no link: " + line);
     for (const std::string& line : fr.lines)
         Check(line.find("of a different version") == std::string::npos, "first release: the versions are said once");
     std::printf("first release (scripted): %s\n", fr.headline.c_str());
@@ -3114,6 +3240,178 @@ bool HasLine(const ResultText& r, const std::string& text) {
     return false;
 }
 
+// A disc from before 2.0 and EA's 2.0 update (assets/update20.h), through the window: what is said of the disc alone, of
+// the update alone, of both with files still missing, and of both with everything there.
+void CheckUpdate20(SDL_Renderer* renderer) {
+    const std::string ask = "To complete it, also drop EA's free 2.0 update, TPPatchTwoEUROAMER20000324a.exe. The "
+                            "launcher reads it and never runs it.";
+    const std::string kept = "EA's 2.0 update is kept. It needs the game's disc.";
+    const std::string what = "This is EA's official 2.0 update, not the game. The launcher reads the new files out of it "
+                             "and never runs it.";
+    // The US Windows CD's files but for the `gone` last needed ones, each named as another version.
+    auto olderDisc = [](size_t gone) {
+        return [gone](FakeBackend& backend, ImportReport& report) {
+            std::vector<bool> miss(assets::ManifestRecordCount(), false);
+            size_t left = gone;
+            const std::vector<size_t> pc = FileRecords(assets::kEditionUsPc, assets::kSourcePcCd);
+            for (size_t k = pc.size(); k > 0 && left; --k) {
+                const ManifestRecord& r = assets::ManifestRecords()[pc[k - 1]];
+                if (std::string(r.dest).find("/init/") == std::string::npos) continue;
+                miss[pc[k - 1]] = true;
+                report.differentVersions.push_back(r.dest);
+                --left;
+            }
+            Check(!left, "update 2.0: the disc has that many pictures");
+            backend.Fill(assets::kEditionUsPc, [&](size_t i, const ManifestRecord&) { return !miss[i]; });
+            report.matched = report.written = 700;
+            report.update20.older = true;
+        };
+    };
+    auto updateAlone = [](FakeBackend&, ImportReport& report) {
+        report.update20.seen = report.update20.known = report.update20.waiting = true;
+        report.unknownFiles = 1;
+        report.programs = {"TPPatchTwoEUROAMER20000324a.exe"};
+    };
+    {
+        FakeBackend b;
+        ResultText r = DropResult(renderer, b, olderDisc(5));
+        Check(r.headline.compare(0, 24, "Older than version 2.0, ") == 0, "update 2.0: an older disc alone: " + r.headline);
+        Check(!r.good && HasLine(r, ask) &&
+                  HasLine(r, "This disc has the game from before version 2.0. 5 files on it are an older version (not used)."),
+              "update 2.0: an older disc alone asks for the update by name");
+        Check(!HasLine(r, "of a different version") && !HasLine(r, "pressing"), "update 2.0: the versions are said once");
+        // the update is there already, or comes with it: what is still missing is named, and the update not asked for
+        for (const size_t gone : {size_t(1), size_t(3), size_t(5)}) {
+            FakeBackend both;
+            ResultText t = DropResult(renderer, both, [&](FakeBackend& backend, ImportReport& report) {
+                olderDisc(gone)(backend, report);
+                report.update20.known = true;
+                report.update20.written = 15;
+            });
+            Check(t.headline.compare(0, 24, "Brought to version 2.0, ") == 0, "update 2.0: both, with a gap: " + t.headline);
+            Check(!HasLine(t, "also drop") && HasLine(t, "Still missing: data/") &&
+                      HasLine(t, "Neither the disc nor EA's 2.0 update has the version used.") &&
+                      HasLine(t, "EA's 2.0 update: 15 files of these made with it") &&
+                      HasLine(t, " and 2 more.") == (gone == 5),
+                  "update 2.0: both, with a gap: the missing files are named (" + std::to_string(gone) + ")");
+        }
+    }
+    // the update dropped after its disc, whose files fill part of the European edition too: the disc's own edition is
+    // named, whichever gains more; with a game that plays already it is no news
+    for (const bool ready : {false, true}) {
+        FakeBackend b;
+        ImportReport unused;
+        olderDisc(8)(b, unused);
+        b.Fill(assets::kEditionEurPc, [](size_t i, const ManifestRecord&) { return i % 2 == 0; });
+        if (ready) b.FillAll(assets::kEditionUs);
+        ResultText r = DropResult(renderer, b, [&](FakeBackend& backend, ImportReport& report) {
+            olderDisc(2)(backend, report);
+            backend.Fill(assets::kEditionEurPc, [](size_t i, const ManifestRecord&) { return i % 5 != 0; });
+            report.differentVersions.clear();
+            report.matched = 0;
+            report.written = report.update20.written = 108;
+            report.update20.older = false;
+            report.update20.seen = report.update20.known = true;
+        });
+        const size_t needed = b.Status(assets::kEditionUsPc).needed;
+        Check(ready ? r.headline.find("version 2.0") == std::string::npos
+                    : r.headline == "Brought to version 2.0, " + std::to_string(needed - 2) + " of " +
+                                        std::to_string(needed) + " needed files confirmed" &&
+                          HasLine(r, "Neither the disc nor EA's 2.0 update has the version used."),
+              "update 2.0: the update after its disc: " + r.headline);
+    }
+    {
+        // everything there: the edition is ready as from a 2.0 disc
+        FakeBackend b;
+        ResultText r = DropResult(renderer, b, [&](FakeBackend& backend, ImportReport& report) {
+            backend.FillAll(assets::kEditionUsPc);
+            report.matched = report.written = 750;
+            report.update20.older = report.update20.seen = report.update20.known = true;
+            report.update20.written = 15;
+        });
+        Check(r.good && r.headline.find("2.0") == std::string::npos && HasLine(r, "EA's 2.0 update: 15 files of these"),
+              "update 2.0: a completed disc is ready: " + r.headline);
+    }
+    {
+        FakeBackend b;
+        ResultText r = DropResult(renderer, b, updateAlone);
+        CheckEq(r.headline, kept, "update 2.0: the update alone");
+        Check(!r.good && r.lines.size() >= 2 && r.lines[0] == what &&
+                  r.lines[1] == "Now drop your game disc. If it is older than version 2.0, the launcher brings it to 2.0.",
+              "update 2.0: the update alone needs the disc");
+        Check(!HasLine(r, "is a program"), "update 2.0: the update is not just called a program");
+    }
+    {
+        // on a disc imported before the launcher kept its old files
+        FakeBackend b;
+        ImportReport unused;
+        olderDisc(5)(b, unused);
+        ResultText r = DropResult(renderer, b, updateAlone);
+        CheckEq(r.headline, kept, "update 2.0: the update on an older import");
+        Check(HasLine(r, "Now drop your game disc again: the update changes files that were not kept the last time."),
+              "update 2.0: the update on an older import needs the disc again");
+    }
+    {
+        // the files it waited for come in a second part of the same drop: it waits no more
+        FakeBackend b;
+        ImportReport unused;
+        olderDisc(5)(b, unused);
+        LauncherUi ui(renderer, b);
+        for (int i = 0; i < 2; ++i) ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
+        FakeBackend::Script first, second;
+        first.finish = updateAlone;
+        second.finish = [](FakeBackend&, ImportReport& report) {
+            report.matched = report.written = 15;
+            report.update20.known = true;
+        };
+        b.Queue(std::move(first));
+        b.Queue(std::move(second));
+        ui.OfferPaths({"/home/player/update"});
+        ui.OfferPaths({"/home/player/some of the disc"});
+        for (int i = 0; i < 8; ++i) ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
+        Check(ui.CurrentScreen() == LauncherUi::Screen::Result && ui.Result().headline != kept,
+              "update 2.0: the disc's files in a second part: " + ui.Result().headline);
+    }
+    {
+        // on a game that is ready, the update is no news
+        FakeBackend b;
+        b.FillAll(assets::kEditionUsPc);
+        ResultText r = DropResult(renderer, b, [](FakeBackend&, ImportReport& report) {
+            report.update20.seen = report.update20.known = true;
+            report.programs = {"TPPatchTwoEUROAMER20000324a.exe"};
+        });
+        Check(r.headline != "The launcher does not run programs" && !HasLine(r, "is a program"),
+              "update 2.0: the update on a ready game is not just called a program: " + r.headline);
+        Check(r.headline != kept && !HasLine(r, "drop your game disc"), "update 2.0: on a ready game: " + r.headline);
+    }
+    {
+        FakeBackend b;
+        ResultText r = DropResult(renderer, b, [&](FakeBackend& backend, ImportReport& report) {
+            olderDisc(5)(backend, report);
+            report.update20.seen = report.update20.known = true;
+            report.update20.refused = {"data/a.wad", "data/b.wad", "data/c.wad", "data/d.wad"};
+        });
+        Check(HasLine(r, "EA's 2.0 update did not give the right file for data/a.wad, data/b.wad, data/c.wad and 1 more "
+                         "(not used)"),
+              "update 2.0: a result that is not the right file is named");
+    }
+    {
+        // what a drop holds beside the game reaches the player through the window: a program, text that is no translation
+        FakeBackend b;
+        ResultText r = DropResult(renderer, b, [](FakeBackend&, ImportReport& report) {
+            report.unknownFiles = 1;
+            report.programs = {"setup.exe"};
+        });
+        Check(r.headline == "The launcher does not run programs", "a program through the window: " + r.headline);
+        FakeBackend c;
+        r = DropResult(renderer, c, [](FakeBackend&, ImportReport& report) {
+            report.unknownFiles = 1;
+            report.notTranslations = {"The text files in Dutch are the game's own"};
+        });
+        Check(HasLine(r, "The text files in Dutch are the game's own."), "the game's own text through the window: " + r.headline);
+    }
+}
+
 // Drops that are not a disc, or not the disc they look like (0.6.2): the result after the window's own round, never a
 // disc headline for a translation pack, nor "older pressing" for a translated disc.
 void CheckImportHeadlines(SDL_Renderer* renderer) {
@@ -3175,9 +3473,9 @@ void CheckImportHeadlines(SDL_Renderer* renderer) {
             translatedDisc(backend, report);
             report.firstRelease = true;
         });
-        Check(r.headline.compare(0, 15, "First release, ") == 0,
+        Check(r.headline.compare(0, 24, "Older than version 2.0, ") == 0,
               "import headline: a translated first-release US disc: " + r.headline);
-        Check(HasLine(r, translated) && HasLine(r, "This US Windows CD is the first release") &&
+        Check(HasLine(r, translated) && HasLine(r, "This disc has the game from before version 2.0") &&
                   !HasLine(r, "older pressing"),
               "import headline: a translated first-release US disc says its translation is not damage");
         std::printf("translated first-release US disc (scripted): %s\n", r.headline.c_str());
@@ -3190,7 +3488,7 @@ void CheckImportHeadlines(SDL_Renderer* renderer) {
             translatedDisc(backend, report);
             report.firstRelease = true;
         });
-        Check(r.headline.compare(0, 15, "First release, ") == 0,
+        Check(r.headline.compare(0, 24, "Older than version 2.0, ") == 0,
               "import headline: a translated first-release US disc on a European base: " + r.headline);
     }
     {
@@ -4634,6 +4932,12 @@ void CheckMods(SDL_Renderer* renderer) {
             Check(ui.ModSummary(i).size() <= 80, name + "'s summary is one short line");
             Check(!ui.ModExpanded(i), name + " is closed by default");
             const Rect open = ui.ModOpenRect(i), sw = ui.ModSwitchRect(i);
+            // Who made it, on the closed row (the maintainer, 2026-12-31).
+            const Rect credit = ui.ModCreditRect(i);
+            CheckEq(ui.ModCredit(i), "By " + all[i].author, name + "'s closed row says who made it");
+            Check(credit.w > 0 && credit.x > row.x && credit.y >= row.y && credit.Bottom() <= row.Bottom() &&
+                      credit.Right() <= sw.x,
+                  name + ": its credit is inside its row, clear of its switch");
             Check(open.w > 0 && !Overlaps(open, sw), name + ": its row opens apart from its switch");
         }
         Check(ui.ModRowRect(2).y < ui.ModRowRect(0).y && ui.ModRowRect(5).y < ui.ModRowRect(0).y,
@@ -4711,6 +5015,25 @@ void CheckMods(SDL_Renderer* renderer) {
         ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
         Check(ui.ModHeadings() == std::vector<std::string>({"Gameplay"}), "mod groups: an empty group has no heading");
     }
+    // A name too long for its row gives way to the credit, at the smallest window too.
+    for (const float w : {metric::kStartWidth, metric::kMinWidth}) {
+        FakeBackend b;
+        FillEverything(b);
+        LauncherUi ui(renderer, b);
+        ModRow shortName = EnableStrikes(), longName = EnableStrikes();
+        shortName.author = longName.author = "CornyDonkeh";
+        longName.id = "long-name";
+        longName.name = "A mod whose name is far too long for one row of the box and has to be cut short somewhere before its end";
+        ui.SetMods({shortName, longName});
+        ui.ShowMods(true);
+        ui.Frame(kDt, w, metric::kStartHeight, 1);
+        const Rect a = ui.ModCreditRect(0), c = ui.ModCreditRect(1);
+        const std::string what = "mod credit at " + std::to_string(static_cast<int>(w));
+        CheckEq(ui.ModCredit(1), "By CornyDonkeh", what + ": it names the mod's maker");
+        Check(a.w > 0 && c.w == a.w, what + ": a long name does not shorten the credit");
+        Check(c.x > a.x && c.Right() <= ui.ModSwitchRect(1).x, what + ": a long name leaves the credit clear of the switch");
+        Check(ui.ModRowRect(0).h == ui.ModRowRect(1).h, what + ": the credit adds no line to the row");
+    }
     {   // the PS2 Guest Models: locked until a drop of the PlayStation 2 disc converts them, then on as launcher.ini says
         FakeBackend b;
         FillEverything(b);
@@ -4748,6 +5071,125 @@ void CheckMods(SDL_Renderer* renderer) {
         ui.ShowMods(true);
         ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
         Check(ui.ModsBoxRect().w > 0 && ui.ModsOn() == 0, "mods: a build with no mods opens an empty box");
+    }
+}
+
+// What the Mods box asks before a switch moves: turning on a mod parks will need (ModSaves::kNeedsMod) or are changed by
+// for good (kPermanent), and turning off one parks need. Until the player says yes nothing moves and nothing is kept; no,
+// Escape or the switch again closes the question. The other levels, and a permanent mod going off, ask nothing.
+void CheckModQuestions(SDL_Renderer* renderer) {
+    auto escape = [] {
+        SDL_Event e{};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.key = SDLK_ESCAPE;
+        return e;
+    };
+    struct Case {
+        ModRow row;
+        bool on;                // the switch goes on (from off), or off (from on)
+        std::string question;   // empty: it asks nothing
+    };
+    ModRow drawn = Ps2Characters();
+    drawn.locked.clear();
+    const std::vector<Case> cases = {
+        {drawn, true, ""},
+        {drawn, false, ""},
+        {EnableStrikes(), true, ""},
+        {EnableStrikes(), false, ""},
+        {Ps1RidesConverted(), true,
+         "Turn on PlayStation rides? From now on, a saved park that uses anything from it will open only while it is on."},
+        {Ps1RidesConverted(), false,
+         "Turn off PlayStation rides? Saved parks that use anything from it will not open until it is on again. They are "
+         "kept as they are."},
+        {NewCapacities(), true,
+         "Turn on New capacities? What it changes in a saved park cannot be undone, even by turning it off again."},
+        {NewCapacities(), false, ""},
+    };
+    for (int size = 0; size < 2; ++size) {
+        const float w = size == 0 ? metric::kStartWidth : metric::kMinWidth;
+        const float h = size == 0 ? metric::kStartHeight : metric::kMinHeight;
+        for (const Case& c : cases) {
+            const std::string what = "mod questions at " + std::to_string(static_cast<int>(w)) + ": " + c.row.id +
+                                     (c.on ? " on" : " off");
+            const std::string key = ModKey(c.row.id), before = c.on ? "" : "1", after = c.on ? "1" : "0";
+            FakeBackend b;
+            FillEverything(b);
+            if (!c.on) b.settings[key] = "1";
+            LauncherUi ui(renderer, b);
+            auto frames = [&](int n) {
+                for (int i = 0; i < n; ++i) ui.Frame(kDt, w, h, 1);
+            };
+            // The last row of the box, so that its question has to be scrolled into view in the smallest window.
+            std::vector<ModRow> mods;
+            for (int i = 0; i < 6; ++i) {
+                mods.push_back(StaffCrossBridges());
+                mods.back().id += std::to_string(i);
+                mods.back().category = c.row.category;
+            }
+            mods.push_back(c.row);
+            const size_t at = mods.size() - 1;
+            ui.SetMods(mods);
+            ui.ShowMods(true);
+            frames(1);
+            if (ui.ModsScrolls()) {
+                ui.HandleEvent(MotionEvent(w * 0.5f, h * 0.5f));
+                ui.HandleEvent(WheelEvent(-40));
+                frames(2);
+            }
+            const float closed = ui.ModRowRect(at).h;
+            CheckEq(ui.ModQuestion(at, c.on), c.question, what + ": its question");
+            ClickAt(ui, ui.ModSwitchRect(at), frames);
+            frames(2);
+            if (c.question.empty()) {
+                CheckEq(b.Setting(key), after, what + ": switches at once");
+                Check(ui.ModOn(at) == c.on && ui.ModAsked() < 0, what + ": without a question");
+                continue;
+            }
+            Check(ui.ModAsked() == static_cast<int>(at), what + ": asks first");
+            Check(ui.ModOn(at) != c.on, what + ": the switch does not move before the answer");
+            CheckEq(b.Setting(key), before, what + ": nothing is kept before the answer");
+            const Rect row = ui.ModRowRect(at), box = ui.ModsBoxRect(), yes = ui.ModAskYesRect(), no = ui.ModAskNoRect();
+            Check(row.h > closed + 50, what + ": the row makes room for the question");
+            for (const Rect& r : {yes, no})
+                Check(r.w > 0 && r.x >= row.x && r.Right() <= row.Right() && r.y >= row.y + closed && r.Bottom() <= row.Bottom() &&
+                          r.y >= box.y && r.Bottom() <= box.Bottom(),
+                      what + ": its buttons are in the row and in view");
+            Check(!Overlaps(yes, no), what + ": its buttons are apart");
+            ClickAt(ui, no, frames);
+            frames(2);
+            Check(ui.ModAsked() < 0 && ui.ModOn(at) != c.on, what + ": the second button leaves the switch alone");
+            CheckEq(b.Setting(key), before, what + ": and keeps nothing");
+            Check(ui.ModRowRect(at).h == closed, what + ": and the row is its two lines again");
+            ClickAt(ui, ui.ModSwitchRect(at), frames);
+            frames(2);
+            ui.HandleEvent(escape());
+            frames(1);
+            Check(ui.ModAsked() < 0 && ui.ModsBoxRect().w > 0, what + ": Escape closes the question, not the box");
+            CheckEq(b.Setting(key), before, what + ": Escape keeps nothing");
+            ClickAt(ui, ui.ModSwitchRect(at), frames);
+            frames(2);
+            ClickAt(ui, ui.ModSwitchRect(at), frames);
+            frames(2);
+            Check(ui.ModAsked() < 0 && ui.ModOn(at) != c.on, what + ": the switch pressed again closes the question");
+            ClickAt(ui, ui.ModSwitchRect(at), frames);
+            frames(2);
+            ui.ShowMods(false);
+            frames(1);
+            ui.ShowMods(true);
+            frames(1);
+            Check(ui.ModAsked() < 0, what + ": the box opens again without the question");
+            if (ui.ModsScrolls()) {
+                ui.HandleEvent(MotionEvent(w * 0.5f, h * 0.5f));
+                ui.HandleEvent(WheelEvent(-40));
+                frames(2);
+            }
+            ClickAt(ui, ui.ModSwitchRect(at), frames);
+            frames(2);
+            ClickAt(ui, ui.ModAskYesRect(), frames);
+            frames(2);
+            Check(ui.ModAsked() < 0 && ui.ModOn(at) == c.on, what + ": yes moves the switch");
+            CheckEq(b.Setting(key), after, what + ": and keeps it");
+        }
     }
 }
 
@@ -5537,9 +5979,19 @@ void CheckUpdateBanner(SDL_Renderer* renderer) {
     }
 }
 
+// A file for an AppImage's update to replace, in `dir`.
+std::string TestAppImage(const std::string& dir) {
+    const std::filesystem::path file = std::filesystem::path(dir) / "relaunch.AppImage";
+    std::ofstream(file) << "the old one";
+    return file.u8string();
+}
+
 // "Update and Relaunch": one press builds the update, then the launcher starts the switch once and asks to quit once, and
 // never while something is under way in it: it says what it waits for, and goes when that is over.
-void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
+// `image`: the same of a Linux AppImage of this file, which waits for the same things; empty: of an install of the
+// install script.
+void CheckUpdateAndRelaunch(SDL_Renderer* renderer, const std::string& image) {
+    const std::string kind = image.empty() ? "relaunch, " : "relaunch of an AppImage, ";
     const float w = metric::kMinWidth, h = metric::kMinHeight;
     // Only what the launcher does is looked at, not its pictures: a one-pixel viewport saves the drawing (Render).
     const SDL_Rect pixel{0, 0, 1, 1};
@@ -5559,11 +6011,11 @@ void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
     gSwitchStarts = true;
 
     for (bool ready : {false, true}) {   // the whole of it from the one press, on both homes
-        const std::string what = ready ? "relaunch, all-confirmed home: " : "relaunch, home: ";
+        const std::string what = kind + (ready ? "all-confirmed home: " : "home: ");
         FakeBackend b;
         if (ready) FillEverything(b);
         LauncherUi ui(renderer, b);
-        std::unique_ptr<Updater> updater = MakeUpdater(b, "found");
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "found", true, image);
         ui.SetUpdater(updater.get());
         gSwitches = 0;
         Check(run(ui, 3) == 0 && gSwitches == 0, what + "nothing without the press");
@@ -5588,33 +6040,34 @@ void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
     {   // where the installer's CI clicks (PRESS_AT in .github/installer-ci/common.sh, $PressAt in win.ps1; 1000x720)
         FakeBackend b;
         LauncherUi ui(renderer, b);
-        std::unique_ptr<Updater> updater = MakeUpdater(b, "found");
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "found", true, image);
         ui.SetUpdater(updater.get());
         ui.Frame(kDt, 1000, 720, 1);
         const Rect button = ui.UpdateButtonRect();
-        Check(button.Contains(850, 92) && button.Contains(910, 108), "relaunch, the installer's CI presses the button: it is at " +
+        Check(button.Contains(850, 92) && button.Contains(910, 108), kind + "the installer's CI presses the button: it is at " +
                   std::to_string(button.x) + "," + std::to_string(button.y) + " " + std::to_string(button.w) + "x" +
                   std::to_string(button.h));
     }
     {   // the switch does not start: the launcher stays and says why
         FakeBackend b;
         LauncherUi ui(renderer, b);
-        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged");
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged", true, image);
         ui.SetUpdater(updater.get());
         gSwitches = 0;
         gSwitchStarts = false;
-        Check(run(ui, 5) == 0 && gSwitches == 1, "relaunch, no switch: tried once, the launcher stays open");
-        Check(ui.UpdateBannerText().rfind("Not updated: Could not start the switch", 0) == 0,
-              "relaunch, no switch: the banner says why: " + ui.UpdateBannerText());
+        Check(run(ui, 5) == 0 && gSwitches == 1, kind + "no switch: tried once, the launcher stays open");
+        Check(ui.UpdateBannerText().rfind(image.empty() ? "Not updated: Could not start the switch"
+                                                        : "Not updated: The launcher's file could not be replaced", 0) == 0,
+              kind + "no switch: the banner says why: " + ui.UpdateBannerText());
         gSwitchStarts = true;
     }
     {   // the update fails: nothing is switched
         FakeBackend b;
         LauncherUi ui(renderer, b);
-        std::unique_ptr<Updater> updater = MakeUpdater(b, "failed");
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "failed", true, image);
         ui.SetUpdater(updater.get());
         gSwitches = 0;
-        Check(run(ui, 5) == 0 && gSwitches == 0, "relaunch, the build failed: the launcher stays open");
+        Check(run(ui, 5) == 0 && gSwitches == 0, kind + "the build failed: the launcher stays open");
     }
     {   // not an install of the install script
         FakeBackend b;
@@ -5622,8 +6075,41 @@ void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
         std::unique_ptr<Updater> updater = MakeUpdater(b, "found", false);
         ui.SetUpdater(updater.get());
         ui.Frame(kDt, w, h, 1);
-        CheckEq(updater->ButtonText(), "Update", "relaunch, another install: the button promises none");
-        Check(ui.UpdateButtonRect().w > 0, "relaunch, another install: the button is there");
+        CheckEq(updater->ButtonText(), "Update", kind + "another install: the button promises none");
+        Check(ui.UpdateButtonRect().w > 0, kind + "another install: the button is there");
+    }
+    if (!image.empty())   // every reason fits beside its buttons
+        for (const char* failure : appimage::kFailures) {
+            SDL_setenv_unsafe("TPW_APPIMAGE_NOT_UPDATED", failure, 1);
+            FakeBackend b;
+            LauncherUi ui(renderer, b);
+            ui.SetLogsFolder("/home/player/logs");
+            std::unique_ptr<Updater> updater = MakeUpdater(b, "found", true, image);
+            ui.SetUpdater(updater.get());
+            ui.Frame(kDt, w, h, 1);
+            CheckEq(ui.UpdateBannerText(), std::string("Not updated: ") + failure, kind + "a reason fits the smallest window");
+        }
+    // The Flatpak: how to update it, with the release page where that is the way. The same with an AppImage's place beside
+    // it (`image`): a Flatpak never takes the AppImage's way.
+    for (bool command : {true, false}) {
+        const std::string what = command ? "the Flatpak with the themepark command: " : "the Flatpak without it: ";
+        FakeBackend b;
+        LauncherUi ui(renderer, b);
+        ui.SetOpenUrl(FakeOpenUrl);
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "found", false, image, {update::kFlatpakId, command});
+        ui.SetUpdater(updater.get());
+        Check(updater->InFlatpak() && !updater->AppImage() && !updater->UpdatesItself(), what + "the Flatpak, not an AppImage");
+        ui.Frame(kDt, w, h, 1);
+        CheckEq(updater->ButtonText(), "Update", what + "the button promises no relaunch");
+        CheckEq(ui.NoticeText(), "", what + "nothing said before the press");
+        gOpened.clear();
+        gSwitches = 0;
+        ClickAt(ui, ui.UpdateButtonRect(), [&](int n) { steps(ui, kDt, n); });
+        CheckEq(ui.NoticeText(), command ? "To update, open a terminal and type: themepark update"
+                                         : "To update, download the new Flatpak from the release page", what + "the notice");
+        CheckEq(gOpened, command ? std::string() : updater->WhatsNewUrl(), what + "the page");
+        Check(run(ui, 3) == 0 && gSwitches == 0 && updater->CurrentPhase() == Updater::Phase::Idle,
+              what + "the launcher stays as it was");
     }
 
     // Each thing the player can be in the middle of: begun with the update just built, it holds the relaunch for as long
@@ -5647,10 +6133,10 @@ void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
              ui.OfferPaths({"/a/one.iso"});
          },
          [&](LauncherUi& ui, FakeBackend& b) {
-             CheckEq(ui.RelaunchWaitsFor(), "the discs are checked", "relaunch, discs checked: what it waits for");
+             CheckEq(ui.RelaunchWaitsFor(), "the discs are checked", kind + "discs checked: what it waits for");
              b.Release();
              Check(run(ui, 3) == 0 && ui.CurrentScreen() == LauncherUi::Screen::Result && gSwitches == 0,
-                   "relaunch, discs checked: their result can be read");
+                   kind + "discs checked: their result can be read");
              ui.ShowScreen(LauncherUi::Screen::Home);
          }},
         {"files held over the window", "Version 0.0.9 is ready. The launcher relaunches when the drop is done",
@@ -5706,15 +6192,15 @@ void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
         {"a game playing", "Version 0.0.9 is ready. The launcher relaunches when the game has quit",
          [&](LauncherUi& ui, FakeBackend&) {
              ui.SetGameSettings(folder.source);
-             Check(game.Take(folder.source.userFolder(1)), "relaunch, a game playing: the test's game has its folder");
+             Check(game.Take(folder.source.userFolder(1)), kind + "a game playing: the test's game has its folder");
          },
          [&](LauncherUi&, FakeBackend&) { game.Release(); }},
     };
     for (const Busy& busy : kBusy) {
-        const std::string what = "relaunch, " + busy.name + ": ";
+        const std::string what = kind + busy.name + ": ";
         FakeBackend b;
         LauncherUi ui(renderer, b);
-        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged");
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged", true, image);
         ui.SetUpdater(updater.get());
         gSwitches = 0;
         Check(run(ui, 0.5f) == 0, what + "not gone yet");
@@ -5737,14 +6223,14 @@ void CheckUpdateAndRelaunch(SDL_Renderer* renderer) {
         FakeBackend b;
         FillEverything(b);
         LauncherUi ui(renderer, b);
-        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged");
+        std::unique_ptr<Updater> updater = MakeUpdater(b, "staged", true, image);
         ui.SetUpdater(updater.get());
         gSwitches = 0;
         int quits = run(ui, 0.5f);
         ClickAt(ui, ui.ReadyPlayRect(0), [&](int n) { quits += steps(ui, kDt, n); });
         quits += run(ui, 5);
         LaunchChoice choice;
-        Check(quits == 0 && gSwitches == 0 && ui.TakePlay(choice), "relaunch, Play pressed: Play wins");
+        Check(quits == 0 && gSwitches == 0 && ui.TakePlay(choice), kind + "Play pressed: Play wins");
     }
     SDL_SetRenderViewport(renderer, nullptr);
 }
@@ -5988,8 +6474,185 @@ void CheckNeededCounts() {
     }
 }
 
+// What an opened row says of saved parks, for each level: in red where parks will need the mod or stay changed.
+void CheckModLevels(SDL_Renderer* renderer) {
+    const std::vector<std::pair<ModRow, std::string>> levels = {
+        {Ps2Characters(), "Saved games: unchanged"},
+        {EnableStrikes(), "Saved games: a park saved with it on opens and plays with it off; some values in it differ"},
+        {Ps1RidesConverted(), "Saved games: a park that uses anything from it opens only while it is on"},
+        {NewCapacities(), "Saved games: what it changes in a park cannot be undone"},
+    };
+    for (const bool smallest : {false, true}) {
+        for (const auto& [row, line] : levels) {
+            const std::string what = "mod levels" + std::string(smallest ? " at the smallest size" : "") + ": " + row.id;
+            FakeBackend b;
+            FillEverything(b);
+            LauncherUi ui(renderer, b);
+            const auto frames = [&](int n) {
+                for (int i = 0; i < n; ++i)
+                    ui.Frame(kDt, smallest ? metric::kMinWidth : metric::kStartWidth, smallest ? metric::kMinHeight : metric::kStartHeight, 1);
+            };
+            ui.SetMods({row});
+            ui.ShowMods(true);
+            frames(2);
+            CheckEq(ui.ModFactsShown(0, false), "", what + ": a closed row says nothing of it");
+            ClickAt(ui, ui.ModOpenRect(0), frames);
+            frames(2);
+            const std::string all = ui.ModFactsShown(0, false), red = ui.ModFactsShown(0, true);
+            Check(all.find(line + " Conflicts") != std::string::npos, what + ": the opened row says \"" + line + "\", got \"" + all + "\"");
+            const bool warns = row.saves == ModSaves::kNeedsMod || row.saves == ModSaves::kPermanent;
+            CheckEq(red, warns ? line : "", what + ": red where it is a warning");
+        }
+    }
+}
+
+// The box for a park the game did not open for its mods (held_park.h): it offers to turn them on only where that opens the
+// park, asks what the Mods box asks, and otherwise says what stands in the way; the note goes with the answer.
+void CheckHeldPark(SDL_Renderer* renderer) {
+    struct Case {
+        const char* what;
+        std::string note;
+        std::vector<ModRow> mods;
+        std::string title;                // empty: no box
+        std::vector<std::string> lines;
+        bool offer = false;
+    };
+    const std::string ps1 = "Turn on PlayStation rides? From now on, a saved park that uses anything from it will open only while it is on.";
+    const std::string tpi = "Turn on " + std::string(kTpiModName) + "? From now on, a saved park that uses anything from it will open only while it is on.";
+    const std::string one = "A park needs a mod that is off", more = "A park needs mods that are off", cannot = "A park could not be opened";
+    const auto absent = [](const std::string& name) { return "It needs " + name + ", a mod this copy of the game does not have."; };
+    ModRow strikesOut = NoStrikes();
+    strikesOut.editions[0] = true;
+    const std::vector<Case> cases = {
+        {"no note", "", {Ps1RidesConverted()}, "", {}},
+        {"one mod", "ps1-rides;;0;0", {Ps1RidesConverted(), EnableStrikes()}, one, {ps1}, true},
+        {"two mods", "ps1-rides|tpi-worlds;;0;0", {Ps1RidesConverted(), TpiWorldsConverted()}, more, {ps1, tpi}, true},
+        {"a mod that asks nothing", "enable-strikes;;0;0", {EnableStrikes()}, one, {"Turn on Enable strikes?"}, true},
+        {"a permanent mod", "new-capacities;;0;0", {NewCapacities()}, one,
+         {"Turn on New capacities? What it changes in a saved park cannot be undone, even by turning it off again."}, true},
+        {"Gold rides too", "ps1-rides;;1;0", {Ps1RidesConverted()}, one, {ps1, "It also needs 1 ride of the Gold Edition."}, true},
+        {"a mod without its files", "ps1-rides;;0;0", {Ps1Rides()}, cannot,
+         {"It needs PlayStation rides, which cannot be turned on yet. " + ContentModLockedText("ps1")}},
+        {"one of two without its files", "ps1-rides|tpi-worlds;;2;0", {Ps1Rides(), TpiWorldsConverted()}, cannot,
+         {"It needs PlayStation rides, which cannot be turned on yet. " + ContentModLockedText("ps1"),
+          "It needs " + std::string(kTpiModName) + ", which is off.", "It also needs 2 rides of the Gold Edition."}},
+        {"a mod not in this copy", ";Luxury spas;0;0", {Ps1RidesConverted()}, cannot, {absent("Luxury spas")}},
+        {"a mod gone since", "luxury-spas;;0;0", {Ps1RidesConverted()}, cannot, {absent("luxury-spas")}},
+        {"one here, one not", "ps1-rides;Luxury spas;0;0", {Ps1RidesConverted()}, cannot,
+         {absent("Luxury spas"), "It needs PlayStation rides, which is off."}},
+        {"six not in this copy", ";A|B|C|D|E|F;0;0", {Ps1RidesConverted()}, cannot,
+         {absent("A"), absent("B"), absent("C"), "It needs 3 more mods this copy of the game does not have."}},
+        {"rides of no mod too", "ps1-rides;;0;1", {Ps1RidesConverted()}, cannot,
+         {"It needs PlayStation rides, which is off.", "It also needs rides this copy of the game does not have."}},
+        {"nonsense", "|||;;;;;;||;x", {Ps1RidesConverted()}, "", {}},
+    };
+    SDL_Event escape{};
+    escape.type = SDL_EVENT_KEY_DOWN;
+    escape.key.key = SDLK_ESCAPE;
+    for (const bool smallest : {false, true}) {
+        const float w = smallest ? metric::kMinWidth : metric::kStartWidth, h = smallest ? metric::kMinHeight : metric::kStartHeight;
+        for (const Case& c : cases) {
+            const std::string what = "held park" + std::string(smallest ? " at the smallest size: " : ": ") + c.what;
+            // how it is answered: the first button, the second, Escape
+            for (int answer = 0; answer < 3; ++answer) {
+                if (answer == 0 && !c.offer && !c.title.empty()) continue;
+                FakeBackend b;
+                FillEverything(b);
+                b.settings[launcher::kHeldParkKey] = c.note;
+                LauncherUi ui(renderer, b);
+                const auto frames = [&](int n) {
+                    for (int i = 0; i < n; ++i) ui.Frame(kDt, w, h, 1);
+                };
+                ui.SetMods(c.mods);
+                frames(2);
+                CheckEq(ui.HeldParkTitle(), c.title, what + ": its title");
+                Check(ui.HeldParkLines() == c.lines, what + ": its lines");
+                const Rect yes = ui.HeldParkYesRect(), no = ui.HeldParkNoRect();
+                Check((yes.w > 0) == c.offer, what + ": offers to turn on only what opens the park");
+                if (c.title.empty()) {
+                    Check(no.w == 0, what + ": no box");
+                    break;
+                }
+                for (const Rect& r : {yes, no})
+                    Check(r.w == 0 || (r.x >= 0 && r.Right() <= w && r.y >= 0 && r.Bottom() <= h - 20), what + ": its buttons are in the window");
+                Check(no.w > 0 && !Overlaps(yes, no), what + ": its buttons are apart");
+                CheckEq(b.Setting(launcher::kHeldParkKey), c.note, what + ": the note stays until the answer");
+                for (size_t i = 0; i < c.mods.size(); ++i) Check(!ui.ModOn(i), what + ": nothing is on before the answer");
+                if (answer == 0) ClickAt(ui, yes, frames);
+                else if (answer == 1) ClickAt(ui, no, frames);
+                else ui.HandleEvent(escape);
+                frames(2);
+                Check(ui.HeldParkTitle().empty() && ui.HeldParkNoRect().w == 0, what + ": the answer closes the box");
+                CheckEq(b.Setting(launcher::kHeldParkKey), "", what + ": and the note goes");
+                const launcher::HeldPark park = launcher::ReadHeldPark(c.note);
+                for (size_t i = 0; i < c.mods.size(); ++i) {
+                    const bool on = answer == 0 && std::find(park.mods.begin(), park.mods.end(), c.mods[i].id) != park.mods.end();
+                    Check(ui.ModOn(i) == on, what + ": " + c.mods[i].id + (on ? " is on" : " stays off"));
+                    CheckEq(b.Setting(ModKey(c.mods[i].id)), on ? "1" : "", what + ": " + c.mods[i].id + " is kept so");
+                }
+            }
+        }
+    }
+
+    const auto start = [&](FakeBackend& b, const std::string& note) {
+        FillEverything(b);
+        b.settings[launcher::kHeldParkKey] = note;
+    };
+    {   // a mod already on: no box, and the note goes by itself
+        FakeBackend b;
+        start(b, "ps1-rides;;0;0");
+        b.settings[ModKey("ps1-rides")] = "1";
+        LauncherUi ui(renderer, b);
+        ui.SetMods({Ps1RidesConverted()});
+        ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
+        Check(ui.HeldParkTitle().empty() && b.Setting(launcher::kHeldParkKey).empty(), "held park: a mod that is on asks nothing, and the note goes");
+    }
+    {   // the setting cannot be kept: the box stays, nothing is on
+        FakeBackend b;
+        start(b, "ps1-rides;;0;0");
+        b.saveFailureKey = ModKey("ps1-rides");
+        LauncherUi ui(renderer, b);
+        const auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
+        };
+        ui.SetMods({Ps1RidesConverted()});
+        frames(2);
+        ClickAt(ui, ui.HeldParkYesRect(), frames);
+        frames(2);
+        Check(!ui.ModOn(0) && ui.HeldParkTitle() == one, "held park: a setting that cannot be kept leaves the box open");
+        CheckEq(b.Setting(launcher::kHeldParkKey), "ps1-rides;;0;0", "held park: and the note");
+    }
+    {   // two that cannot be on together: never both on
+        FakeBackend b;
+        start(b, "enable-strikes|no-strikes;;0;0");
+        LauncherUi ui(renderer, b);
+        const auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
+        };
+        ui.SetMods({EnableStrikes(), strikesOut});
+        frames(2);
+        ClickAt(ui, ui.HeldParkYesRect(), frames);
+        frames(2);
+        Check(ui.ModOn(0) && !ui.ModOn(1) && ui.HeldParkTitle() == cannot &&
+                  ui.HeldParkLines() == std::vector<std::string>{"It needs No strikes, which cannot be turned on yet. It cannot be on with Enable strikes, which is on."},
+              "held park: two mods that cannot be on together are not turned on together");
+    }
+    {   // behind another box it waits
+        FakeBackend b;
+        start(b, "ps1-rides;;0;0");
+        LauncherUi ui(renderer, b);
+        ui.SetMods({Ps1RidesConverted()});
+        ui.ShowMods(true);
+        ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
+        Check(ui.HeldParkTitle().empty(), "held park: waits while the Mods box is open");
+        ui.ShowMods(false);
+        ui.Frame(kDt, metric::kStartWidth, metric::kStartHeight, 1);
+        CheckEq(ui.HeldParkTitle(), one, "held park: and asks once it is closed");
+    }
+}
+
 int main(int argc, char** argv) {
-    bool languageOnly = false, headlinesOnly = false, relaunchOnly = false;
+    bool languageOnly = false, headlinesOnly = false, relaunchOnly = false, modsOnly = false;
     std::string dir;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--language-only") languageOnly = true;
@@ -6000,9 +6663,10 @@ int main(int argc, char** argv) {
             return g_failures ? 1 : 0;
         }
         else if (std::string(argv[i]) == "--relaunch-only") relaunchOnly = true;
+        else if (std::string(argv[i]) == "--mods-only") modsOnly = true;
         else if (dir.empty()) dir = argv[i];
         else {
-            std::fprintf(stderr, "usage: %s [--language-only | --headlines-only | --counts-only | --relaunch-only] [screens-directory]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--language-only | --headlines-only | --counts-only | --relaunch-only | --mods-only] [screens-directory]\n", argv[0]);
             return 1;
         }
     }
@@ -6015,7 +6679,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (!languageOnly && !headlinesOnly && !relaunchOnly) {
+    if (!languageOnly && !headlinesOnly && !relaunchOnly && !modsOnly) {
         CheckTexts();
         CheckNeededCounts();
         CheckNoProgram(dir);
@@ -6027,10 +6691,15 @@ int main(int argc, char** argv) {
     Check(renderer != nullptr, std::string("software renderer: ") + SDL_GetError());
     if (renderer && headlinesOnly) {   // the import headlines alone, to run them many times by themselves
         CheckImportHeadlines(renderer);
+        CheckUpdate20(renderer);
         CheckInstallerHeadline(renderer);
         CheckProblemLines();
     } else if (renderer && relaunchOnly) {   // "Update and Relaunch" alone, likewise
-        CheckUpdateAndRelaunch(renderer);
+        for (const std::string& image : {std::string(), TestAppImage(dir)}) CheckUpdateAndRelaunch(renderer, image);
+    } else if (renderer && modsOnly) {   // what the Mods box says and asks of saved parks alone, likewise
+        CheckModQuestions(renderer);
+        CheckModLevels(renderer);
+        CheckHeldPark(renderer);
     } else if (renderer) {
         CheckLanguages(renderer);
         CheckLanguageUnlocks(renderer);
@@ -6038,6 +6707,7 @@ int main(int argc, char** argv) {
             CheckButton(renderer);
             CheckDrops(renderer);
             CheckImportHeadlines(renderer);
+            CheckUpdate20(renderer);
             CheckInstallerHeadline(renderer);
             CheckProblemLines();
             CheckReady(renderer);
@@ -6060,12 +6730,15 @@ int main(int argc, char** argv) {
             CheckRendererRow(renderer);
             CheckFillNotchRow(renderer);
             CheckMods(renderer);
+            CheckModQuestions(renderer);
+            CheckModLevels(renderer);
+            CheckHeldPark(renderer);
             CheckGameData(renderer);
             CheckVersionAndLogs(renderer);
             CheckTitleVersion(renderer);
             CheckHeaderAndSizes(renderer);
             CheckUpdateBanner(renderer);
-            CheckUpdateAndRelaunch(renderer);
+            for (const std::string& image : {std::string(), TestAppImage(dir)}) CheckUpdateAndRelaunch(renderer, image);
             CheckEdited(renderer);
         }
     }
@@ -6076,7 +6749,7 @@ int main(int argc, char** argv) {
     // working on a screen; the ctest draws them all).
     const char* only = std::getenv("TPW_UI_SHOTS");
     const auto wanted = [&](const std::string& name) {
-        if (headlinesOnly || relaunchOnly) return false;
+        if (headlinesOnly || relaunchOnly || modsOnly) return false;
         if (languageOnly) return name == "80-language-official-unlocked" || name == "81-language-unofficial-unlocked";
         if (only == nullptr || *only == 0) return true;
         std::string parts = only;

@@ -9,6 +9,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../platform/replace_file.h"
 #include "game_app.h"
 
 #if defined(_WIN32)
@@ -108,8 +109,7 @@ IconRefresh KeepIconFile(const std::string& path, const std::vector<uint8_t>& by
     const std::string text(bytes.begin(), bytes.end());
     std::error_code ec;
     if (fs::is_regular_file(file, ec) && ReadWhole(file) == text) return IconRefresh::Kept;
-    fs::path part = file;
-    part += ".part";
+    const fs::path part = fs::u8path(tpw::OwnPart(path));   // another launcher may be writing it too
     {
         std::ofstream out(part, std::ios::binary | std::ios::trunc);
         if (!out || !(out << text) || !out.flush()) {
@@ -120,7 +120,7 @@ IconRefresh KeepIconFile(const std::string& path, const std::vector<uint8_t>& by
         }
     }
     // std::filesystem's rename replaces the file on Windows too (std::rename would not: tpw-port issue #62)
-    fs::rename(part, file, ec);
+    tpw::RenameOver(part, file, ec);
     if (ec) {
         why = "cannot replace " + file.u8string() + ": " + ec.message();
         fs::remove(part, ec);

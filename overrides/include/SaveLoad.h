@@ -7,6 +7,8 @@
 #include <cstdint>
 
 #include "TbDynamicStringTemplate.h"
+// TPW_PORT_FIX savedmods gMissing | Mac: no such header | Port: include/SavedMods.h, the fix's own header (tpw-port only) | Why: PortMissingRides, below, answers for the mods a park needs too
+#include "SavedMods.h"
 
 namespace bfl::FileSystem {
 class CFile;
@@ -162,6 +164,8 @@ bool PortIsEarlySave(const uint8_t* modules, uint32_t size);
 class CMessageCentre;
 void PortSubscribeLoadedThings(CMessageCentre& centre);
 namespace tpw {
+// TPW_PORT_FIX mods gLargeCrowdsMark | Mac: no such flag | Port: TPW_MOD_HOOK large_crowds: set while CSaveLoad::Save writes the header of a park with a thing past the original's table, so that SaveHeader marks it (kLargeCrowdsRideNumber, include/LargeCrowds.h) | Why: tpw-mods large-crowds: a game without the larger table must refuse the park and keep it
+inline bool gLargeCrowdsMark = false;
 // The research projects a park gets on loading for the rides it did not have when it began (TPW_PORT_FIX newrides,
 // src/game/save/SaveLoad.cpp; CSaveLoad::PostLoadOperations calls it). Here so that tests/host_new_rides_research.cpp reaches it.
 void AddResearchForNewRides();
@@ -183,9 +187,13 @@ inline uint32_t gPortMissingRideType = 0;
 // src/game/rides/TPRide.cpp.
 namespace savedrides { struct Missing; }
 savedrides::Missing PortMissingSavedRideType(const uint8_t* modules, uint32_t size);
-// True when gPortMissingRides has a bit, or gPortMissingRideType a type.
+// TPW_PORT_FIX thinglist gPortBadThingList | Mac: a saved park's list of things is followed wherever its numbers point | Port: a list whose head or next thing is past the table in use fails the load (CWorld::Load) and the park is held, as one that needs missing rides is | Why: a damaged park, or one with more things than this game's table, was read and written past the table's end
+// True when the last park Load refused for its list of things. Load clears it, CWorld::Load sets it.
+inline bool gPortBadThingList = false;
+// True when gPortMissingRides has a bit, or gPortMissingRideType a type, or savedmods::gMissing a mod, or the park's list of things was refused.
 inline bool PortMissingRides() {
-    if (gPortMissingRideType != 0) return true;
+    if (gPortBadThingList) return true;
+    if (gPortMissingRideType != 0 || !savedmods::gMissing.empty()) return true;
     for (uint8_t byte : gPortMissingRides)
         if (byte != 0) return true;
     return false;

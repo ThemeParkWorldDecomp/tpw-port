@@ -6,7 +6,7 @@
 // font's last glyph or an unknown code page are refused, never written over the game folder. A translation is named by its text's letters
 // (Russian, Ukrainian, Belarusian, Bulgarian, Polish, Czech, Hungarian, Romanian, Greek, Turkish; Latin-1's own
 // languages, mixed, unaccented Greek and Serbian text is not named; English text is another pressing's game text,
-// neither added nor asked about, and said so), its English and American folders with the same text are one
+// neither added nor asked about, and said so, as an updated game's own Dutch, Italian or Polish is), its English and American folders with the same text are one
 // translation, and one not named is named by the player once: dropped again, it is found under that name. It is found
 // by its text tables wherever they are (data/Language, language folders on their own, a folder of any name, nested, a
 // zip's or RAR's root, folders named outside ASCII), and a program in the drop is named, never run. A few letters a font draws as nothing are said with the translation, naming the font, the
@@ -26,6 +26,8 @@
 #include "test_archives.h"
 #include "test_installshield.h"
 #include "importer.h"
+#include "sam_defaults.h"
+#include "sam_originals.h"
 #include "texts.h"
 #include "unofficial_language.h"
 
@@ -493,6 +495,43 @@ int main(int argc, char** argv) {
         Check(report.Summary().find(" are in English") != std::string::npos,
               std::string("the import's summary says why the ") + folder + " folder is not a translation: " +
                   report.Summary());
+    }
+
+    // A game folder's Dutch, Italian or Polish that is the game's own but for the two tables EA's 2.0 update replaces
+    // (an installed game the update was applied to) is not refused as a translation. "The game's own" is any content the
+    // manifest knows: the built-in settings files stand in for the text tables, which are not in this test.
+    tpw::launcher::RegisterSamOriginals();
+    for (const char* folder : {"Dutch", "Italian", "Polish"}) {
+        const fs::path game = root / "updated" / folder;
+        ImporterConfig updatedConfig;
+        updatedConfig.dataRoot = (root / "updated-data" / folder).string();
+        ConfigureUnofficialLanguages(updatedConfig);
+        Importer updated(updatedConfig);
+        Check(updated.Open(err), "the importer opens: " + err);
+        int n = 0;
+        const auto own = [&](const char* dest) {
+            const SamDefault* d = FindSamDefault("us-pc", dest);
+            if (d) Write(game / "data/Language" / folder / ("TABLE" + std::to_string(++n) + ".str"), Bytes(d->text, d->text + d->size));
+        };
+        const std::string refusal = std::string("this unofficial ") + folder + " encoding is not supported";
+        for (const char* dest : {"data/low.sam", "data/med.sam", "data/high.sam", "data/_Resolution.sam"}) own(dest);
+        Write(game / "data/Language" / folder / "UITEXT.str", TextTable("Welkom in uw park!"));
+        report = updated.Import({game.string()});
+        Check(n == 4 && HasError(report, refusal), std::string(folder) + ": a folder mostly of other text is still refused");
+        own("data/levels/fantasy/Standard.sam");
+        Write(game / "data/Language" / folder / "CHAT_COMMANDS.str", TextTable("Hallo"));
+        report = updated.Import({game.string()});
+        Check(n == 5 && report.errors.empty() && report.translations.empty() && report.notTranslations.size() == 1 &&
+                  report.notTranslations.front().find(
+                      std::string("The text files in data/Language/") + folder +
+                      " are the game's own (another version of the game's text), not a translation") != std::string::npos,
+              std::string(folder) + ": the updated game's own text is not refused as a translation: " +
+                  (report.errors.empty() ? std::string("no error") : report.errors.front()) + ", " +
+                  (report.notTranslations.empty() ? std::string("nothing said") : report.notTranslations.front()));
+        Check(Unofficial(updated.Languages()) == 0, std::string(folder) + ": and is not added as one");
+        Write(game / "data/Language" / folder / "UIHELPTEXT.str", TextTable("Hulp"));
+        report = updated.Import({game.string()});
+        Check(HasError(report, refusal), std::string(folder) + ": a table the update does not replace is a translation's");
     }
 
     // An English and an American folder with the same text are one translation; different text in each is two.

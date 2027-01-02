@@ -18,9 +18,9 @@ name: installer
 
 on:
   push:
-    paths: [install.sh, install.ps1, devtools/test_install_log_scrub.sh, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, devtools/test_install_log_scrub.sh, devtools/test_install_log_scrub.ps1, .github/workflows/installer.yml]
   pull_request:
-    paths: [install.sh, install.ps1, devtools/test_install_log_scrub.sh, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, devtools/test_install_log_scrub.sh, devtools/test_install_log_scrub.ps1, .github/workflows/installer.yml]
   workflow_dispatch:
 
 permissions:
@@ -137,9 +137,20 @@ jobs:
           run_line 0.0.0-dev
           run_line 0.0.0-dev
           grep -qF 'Already up to date' "$RUNNER_TEMP/everyone.txt" || { echo "::error::the second run was not an update"; exit 1; }
+          # the application bundles the launcher writes beside itself: gone from build-prev after the switch, and
+          # cleared by the next run when an older installer left them there (the old launcher's program stays)
+          no_old_app() {
+            if [ -e "$dir/build-prev/STP:TPW Launcher.app" ]; then echo "::error::$1: build-prev still has the old application"; exit 1; fi
+            [ -x "$dir/build-prev/tpw_launcher" ] || { echo "::error::$1: the old launcher is gone from build-prev"; exit 1; }
+          }
+          mkdir -p "$dir/build/STP:TPW Launcher.app/Contents/MacOS"
           export TPW_INSTALL_STUB_VERSION=0.0.1
           run_line 0.0.1
           [ -d "$dir/build-prev" ] || { echo "::error::the newer version was not switched in"; exit 1; }
+          no_old_app "the switch"
+          mkdir -p "$dir/build-prev/STP:TPW Launcher.app/Contents/MacOS"
+          run_line 0.0.1
+          no_old_app "the next run"
           if [ "$before" != "$(snapshot)" ]; then echo "::error::the old clone was changed"; exit 1; fi
           cat "$dir/stub-launch.txt"
 
@@ -222,6 +233,9 @@ jobs:
       - name: Keep line endings as stored
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      - name: The build log keeps no user name, profile folder or PC name
+        shell: powershell
+        run: powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File devtools\test_install_log_scrub.ps1
       # As a player runs it (irm | iex runs it in the player's own window): a scriptblock, not a file.
       - name: Install, then themepark --version in the same window
         shell: powershell

@@ -9,6 +9,9 @@
 // later launches, offline too, until an answer says this launcher is current. (Once a day before 0.3.0: a release went
 // unseen for up to a day.)
 //
+// A Linux desktop with neither curl nor wget can ask nothing (net.h): that is said, once in a notice
+// (kUpdateNoToolKey) and for as long as it lasts in the Settings box and beside the greyed button.
+//
 // The button (ButtonText): an install made by install.sh (install.ps1 on Windows) is a folder DIR with source/ (the
 // clone), build/ (this launcher), build-next/ and channel.txt. Its "Update and Relaunch" runs
 // `install.sh --update --stage --dir DIR` (never --dev, whatever channel.txt says, so the script goes to the newest
@@ -18,16 +21,27 @@
 // `install.sh --swap-and-launch --wait-pid PID --dir DIR` on its own and quits, and the script waits for this process to
 // end, switches build-next in and starts the new launcher. When that fails it starts this one again, which says why
 // (TakeSwitchFailure) and tries again only when the button is pressed. Anything else (a prebuilt download, a build of
-// one's own) has the button "Update", which promises no relaunch, and gets the release page in the browser instead.
+// one's own) has the button "Update", which promises no relaunch, and gets the release page in the browser instead; the
+// Flatpak says how it is updated (FlatpakByHand).
+//
+// The Linux AppImage has "Update and Relaunch" too, where its file can be replaced: the release's AppImage takes the
+// old one's place, as appimage_update.h says. Where it cannot be, "Update" says to download the new one.
+//
+// The launcher of before the last switch, kept in DIR/build-prev, belongs to the same install and has the same button
+// (0.8.0 and older took it for a build of one's own and opened the release page). It updates DIR/build; when that one is
+// the newest already, or a dev build later than the release, nothing is built or fetched, and the relaunch only closes
+// this old launcher and opens that one.
 #pragma once
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "appimage_update.h"
 #include "backend.h"
 #include "net.h"
 #include "process.h"
@@ -43,6 +57,8 @@ inline constexpr const char* kCheckUpdatesKey = "check_updates";
 inline constexpr const char* kUpdateLastCheckKey = "update_last_check";
 // What the last answer found: a newer version ("0.0.4"), or "none".
 inline constexpr const char* kUpdateFoundKey = "update_found";
+// "1" once the player was told that nothing can be asked (no curl, no wget); "0" again after an answer.
+inline constexpr const char* kUpdateNoToolKey = "update_no_tool";
 // The online server's address the check last read from the tpw-port repository (net::OnlineServerPointer), for the
 // game when the player names none (ChooseOnlineServer). Kept apart from the player's own (launcher_ui.h
 // kOnlineServerKey); a refused file or no answer leaves it as it was.
@@ -51,7 +67,7 @@ inline constexpr const char* kOnlineServerFoundKey = "online_server_found";
 // The online server the game connects to, first of: the --online-server option, the player's own (the Settings box's
 // "Online server", launcher.ini's online_server), the address the update check found, the built-in one
 // (net::kOnlineServerBuiltIn). An option or a setting that is not a host (net::ValidHost) is passed over, with a line
-// in `skipped` saying why. `from` says which one it is, for the log.
+// in `skipped` saying why (the log's: without the value, which is the player's own text). `from` says which one it is.
 struct OnlineServerChoice {
     enum class From { Option, Setting, Found, BuiltIn };
     std::string host;
@@ -75,12 +91,17 @@ bool ParseVersion(const std::string& text, Version& out);
 // True when `candidate` is a later version than `current`; 0.0.4 is later than 0.0.4-dev (main before the release).
 bool Newer(const std::string& candidate, const std::string& current);
 
-// An install made by install.sh: `exeDir` is DIR/build, the folder of the running launcher.
+// An install made by install.sh: `exeDir` is the folder of the running launcher, DIR/build, or DIR/build-prev for the
+// one of before the last switch (`previous`).
 struct Install {
     std::string dir;   // empty: not such an install
+    bool previous = false;
     bool Found() const { return !dir.empty(); }
 };
 Install FindInstall(const std::string& exeDir);
+// The version of the launcher in DIR/build (its install-info.txt, which install.sh and install.ps1 write). Empty when
+// DIR/build has no launcher or no such line.
+std::string BuildVersion(const Install& install);
 // The update script's two runs (process.h argv). Both run in DIR, never DIR/build: on Windows a process whose current
 // folder is in build\ keeps the swap from renaming it.
 std::vector<std::string> StageCommand(const Install& install);
@@ -93,10 +114,33 @@ bool ParseStep(const std::string& line, int& step, int& steps, std::string& word
 // "RESULT ok 0.0.4" or "RESULT fail Couldn't reach GitHub": true with ok and the rest.
 bool ParseResult(const std::string& line, bool& ok, std::string& rest);
 
+// The launcher inside its Flatpak (Linux). `command`: the installer's themepark command is on the player's computer, so
+// `themepark update` updates it; a player who installed the .flatpak file by hand has no such command.
+struct FlatpakCopy {
+    std::string app;   // the Flatpak's id; empty: not in a Flatpak
+    bool command = false;
+    bool Found() const { return !app.empty(); }
+};
+// The launcher's own Flatpak (devtools/flatpak.sh, install.sh's FLATPAK_APP).
+constexpr const char* kFlatpakId = "io.github.ThemeParkWorldDecomp.Launcher";
+// `id`: what Flatpak puts in FLATPAK_ID. Another program's id is not ours: an AppImage started from a terminal or a file
+// manager that is a Flatpak can have that one's. `home`: the player's home folder, which the sandbox may read (home:ro in
+// the Flatpak's manifest). Only a ~/.local/bin/themepark with the line install.sh --flatpak writes in it counts: the one
+// of an install made by install.sh alone updates that install and leaves the Flatpak as it was.
+FlatpakCopy FindFlatpak(const std::string& id, const std::string& home);
+// What a player who has to update a Flatpak by hand is told, and whether the release page is opened with it.
+struct ByHand {
+    std::string notice;
+    bool page = false;
+};
+ByHand FlatpakByHand(const FlatpakCopy& flatpak);
+
 // What this launcher is, for the check.
 struct Current {
     std::string version;   // kLauncherVersion
     Install install;
+    appimage::Place image;
+    FlatpakCopy flatpak;
 };
 Current DescribeCurrent(const std::string& version, const std::string& exeDir);
 
@@ -114,8 +158,16 @@ struct Answer {
     bool answered = false;
     std::string found;
     std::string why;
+    bool noTool = false;   // not answered: neither curl nor wget is there
 };
 Answer Check(const Current& current, const Questions& questions, const net::Limits& limits = {});
+
+// The installer's settings that say where its source comes from or that nothing real is built (TPW_INSTALL_REPO,
+// TPW_INSTALL_STUB, TPW_INSTALL_STUB_VERSION: for the installer's own tests) are taken out of this process's
+// environment, so the scripts the updater starts never see them. A build with the test hooks
+// (TPW_UPDATE_TEST_HOOKS, net.h) keeps them: its tests serve the release themselves. The installer's other settings stay
+// in every build (without TPW_INSTALL_APPS, a run in a test home would reach the real Applications folder).
+void DropSourceSettings();
 
 }  // namespace update
 
@@ -129,6 +181,7 @@ struct UpdaterHooks {
             return proc::Spawn(argv, err, dir);
         };
     std::function<bool(const std::string&)> exists;   // a file is there (default: std::filesystem)
+    appimage::Tools image;                            // an AppImage's update
 };
 
 class Updater {
@@ -167,10 +220,22 @@ public:
     const std::string& Found() const { return found_; }
     // True when this launch asked and got no answer: Update is greyed out ("No internet connection").
     bool Offline() const { return offline_; }
-    // True for an install made by install.sh: Update updates in place; otherwise it opens the release page.
-    bool ScriptInstall() const { return current_.install.Found(); }
+    // Offline because this computer has neither curl nor wget, which the texts beside the button and in Settings say.
+    bool NoTool() const { return noTool_; }
+    // True for an install made by install.sh and for an AppImage that can be replaced: Update updates in place; otherwise
+    // it opens the release page.
+    bool UpdatesItself() const { return ScriptInstall() || current_.image.canUpdate; }
+    bool AppImage() const { return current_.image.appImage; }
+    // What an AppImage that cannot be replaced says when Update opens the release page.
+    const char* DownloadNotice() const {
+        return current_.image.readOnly ? "The launcher cannot update itself in this folder. Download the new AppImage from the release page"
+                                       : "To update, download the new AppImage from the release page";
+    }
+    // True inside the Flatpak: Update says how to update it (update::FlatpakByHand).
+    bool InFlatpak() const { return current_.flatpak.Found(); }
+    update::ByHand FlatpakByHand() const { return update::FlatpakByHand(current_.flatpak); }
     // The button's words: only an install that updates in place promises the relaunch.
-    const char* ButtonText() const { return ScriptInstall() ? "Update and Relaunch" : "Update"; }
+    const char* ButtonText() const { return UpdatesItself() ? "Update and Relaunch" : "Update"; }
     std::string WhatsNewUrl() const;
     // Staging: "Downloading the source (step 2 of 4)".
     std::string StepText() const;
@@ -179,15 +244,19 @@ public:
     // True while the banner moves (Probing, Staging).
     bool Moving() const { return phase_ == Phase::Probing || phase_ == Phase::Staging; }
 
-    void Update();    // "Update and Relaunch" (a script install)
+    void Update();    // "Update and Relaunch" (UpdatesItself)
     void Restart();   // Staged: starts the switch, once, and asks the window to close (TakeQuit)
     bool Switching() const { return switching_; }   // the switch is started and waits for this launcher to end
     void Dismiss();   // Failed: back to the banner
     bool TakeQuit();
     // A line for the window's notice ("Already up to date"), once.
     std::string TakeNotice();
+    // The window has shown its first picture: this launcher works, so an AppImage from before an update can go.
+    void Shown();
 
 private:
+    bool ScriptInstall() const { return current_.install.Found(); }
+    void StageImage(const std::string& release);
     void Log(const std::string& line);
     void Begin(Phase phase, std::function<void()> job);
     void SaySwitchFailure();
@@ -202,10 +271,11 @@ private:
 
     bool enabled_ = true;
     std::string found_;
-    bool offline_ = false;
+    bool offline_ = false, noTool_ = false;
     Phase phase_ = Phase::Idle;
     std::string failReason_, stagedVersion_, notice_;
     std::string switchFailure_;   // TakeSwitchFailure's, until the banner says it (SaySwitchFailure)
+    std::shared_ptr<appimage::Update> image_;   // the AppImage update under way (the worker's while one runs)
     bool switching_ = false, quit_ = false;
     long long checkTime_ = 0;
 

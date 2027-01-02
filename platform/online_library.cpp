@@ -315,6 +315,7 @@ void Auth::Login(uint16_t language, char16_t* name, char16_t* password, void* co
     const Callback callback = it->second.callback;
     tpw::online::Account account;
     const std::u16string loginName = Bounded(name, 0x100);
+    tpw::HideInLog(loginName);
     if (!CurrentBackend()->Login(loginName, Bounded(password, 0x100), &account)) {
         tpw::Log("online: the login was refused");
         callback(-2, 0, nullptr, nullptr);
@@ -604,7 +605,7 @@ void Upload::UploadParkFile(char* file, void* context) {
     if (it != PendingPublish().end() && file != nullptr) {
         it->second.file = tpw::FindHostPath(file);
         kept = !it->second.file.empty() && CurrentBackend() != nullptr && CurrentBackend()->PublishPark(it->second);
-        if (!kept) tpw::Log("online: the park %s could not be published", file);
+        if (!kept) tpw::Log("online: the park could not be published");   // not its name: the player's own words
         PendingPublish().erase(it);
     }
     Queue(this, [kept](Callback callback) { callback(kept ? 0 : -1, 0, nullptr, nullptr); });

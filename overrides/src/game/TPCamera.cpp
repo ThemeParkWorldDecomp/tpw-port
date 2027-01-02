@@ -51,6 +51,8 @@
 #include "PortFreeCamera.h"
 // TPW_PORT_FIX mods TpiTunnelTop | Mac: no such header | Port: the Arabian tunnel's walker layers (tpw::gTpiFirstPersonRoof, tpw::TpiFirstPersonNavMode) for first person's walk | Why: first person walks through the tunnel under its cleared top, or over it (TPW_MOD_HOOK tpi_worlds)
 #include "TpiTunnelTop.h"
+// TPW_PORT_FIX mods TpiFootbridge | Mac: no such header | Port: which squares are the TPI worlds' bridges and tunnels, and how far first person's eye stays from their closed sides | Why: see KeepFromTunnelWalls (TPW_MOD_HOOK tpi_worlds) | Off: not included
+#include "TpiFootbridge.h"
 // TPW_PORT_FIX androidcamera tpw::mobile::CameraAxes | Mac: no such header | Port: include/mobile_hooks.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "mobile_hooks.h"
 #include <cmath>
@@ -1162,6 +1164,20 @@ void PortFreeLowViewFrame(bool park) {
     gPortFreeLowView = low;
 }
 
+// TPW_PORT_FIX mods KeepFromTunnelWalls | Mac: (none: the walk stops on the side of a closed square, where a tunnel's wall stands) | Port: TPW_MOD_HOOK tpi_worlds, on a bridge or tunnel square of the TPI worlds first person's eye keeps tpw::kTpiFirstPersonAside from each closed side, moved there no faster than twice the walk | Why: the view went through the tunnels' walls | Off: nothing
+void KeepFromTunnelWalls(float reach) {
+    if (!tpw::TpiWorldInPlay()) return;
+    const uint16_t id = tpw::TpiCellAt(gCameraPosition[0], gCameraPosition[2]);
+    if (id == 0) return;
+    const CMapCell* const cell = reinterpret_cast<const CMapCell*>(reinterpret_cast<const uint8_t*>(gWorldMap) + (static_cast<int32_t>(id) - 1) * 0x44);
+    const int roof = tpw::TpiWalkerRoof(tpw::gTpiFirstPersonRoof, id);
+    if (!tpw::TpiIsFootbridge(tpw::TpiWalkerCell(static_cast<int32_t>(cell->mType), cell->mFlags, id, roof))) return;
+    const uint8_t x = static_cast<uint8_t>((id - 1) & 127), z = static_cast<uint8_t>((id - 1) >> 7);
+    const auto closed = [&](uint8_t direction) { return MAP_wall_in_way(x, z, direction, WalkMode(x, z)) != 0; };
+    gCameraPosition[0] = tpw::TpiFirstPersonAside(gCameraPosition[0], x, closed(3), closed(1), reach);
+    gCameraPosition[2] = tpw::TpiFirstPersonAside(gCameraPosition[2], z, closed(0), closed(2), reach);
+}
+
 }  // namespace
 
 void HandleCamera() {
@@ -1464,6 +1480,8 @@ void HandleCamera() {
         if (step.x != 0.0f || step.z != 0.0f) {
             s3DPoint out;
             out.x = out.y = out.z = 0.0f;
+            // TPW_PORT_FIX mods HandleCamera | Mac: (none) | Port: TPW_MOD_HOOK tpi_worlds, the length of this frame's walk, for KeepFromTunnelWalls below | Why: the walk below uses the step up | Off: nothing
+            const float walked = std::sqrt(step.x * step.x + step.z * step.z);
             int32_t more;
             do {
                 more = GetNextGridsquare(AsPoint(gCameraPosition), &step, &out);
@@ -1472,6 +1490,8 @@ void HandleCamera() {
                 tpw::TpiFirstPersonStep(gCameraPosition[0], gCameraPosition[2], out.x, out.z);
                 std::memcpy(gCameraPosition, &out, sizeof out);
             } while (more != 0);
+            // TPW_PORT_FIX mods HandleCamera | Mac: (none) | Port: TPW_MOD_HOOK tpi_worlds, the eye kept from the walls of the TPI worlds' tunnels (KeepFromTunnelWalls) | Why: see there | Off: nothing
+            KeepFromTunnelWalls(2.0f * walked);
         }
     } else {
         gCameraPosition[0] = ppc_fmadds(vel[0], dt, gCameraPosition[0]);

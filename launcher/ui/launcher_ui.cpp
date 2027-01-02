@@ -54,6 +54,12 @@ void Merge(ImportReport& into, const ImportReport& r) {
     into.cancelled = into.cancelled || r.cancelled;
     into.aborted = into.aborted || r.aborted;
     into.firstRelease = into.firstRelease || r.firstRelease;
+    into.update20.older = into.update20.older || r.update20.older;
+    into.update20.seen = into.update20.seen || r.update20.seen;
+    into.update20.known = into.update20.known || r.update20.known;
+    into.update20.waiting = r.update20.waiting;   // the last part of the drop knows
+    into.update20.written += r.update20.written;
+    into.update20.refused.insert(into.update20.refused.end(), r.update20.refused.begin(), r.update20.refused.end());
     into.entries += r.entries;
     into.containers += r.containers;
     into.hashed += r.hashed;
@@ -78,6 +84,8 @@ void Merge(ImportReport& into, const ImportReport& r) {
     into.playStation2.insert(into.playStation2.end(), r.playStation2.begin(), r.playStation2.end());
     into.playStation2Converted = into.playStation2Converted || r.playStation2Converted;
     into.translations.insert(into.translations.end(), r.translations.begin(), r.translations.end());
+    into.notTranslations.insert(into.notTranslations.end(), r.notTranslations.begin(), r.notTranslations.end());
+    into.programs.insert(into.programs.end(), r.programs.begin(), r.programs.end());
     into.installers.insert(into.installers.end(), r.installers.begin(), r.installers.end());
     into.translatedOnly.insert(into.translatedOnly.end(), r.translatedOnly.begin(), r.translatedOnly.end());
     std::sort(into.translatedOnly.begin(), into.translatedOnly.end());
@@ -345,6 +353,7 @@ void LauncherUi::HandleEvent(const SDL_Event& e) {
                 if (languageAskOpen_ && LanguageAskShown()) languageAskOpen_ = false;
                 else if (LanguageAskShown()) languageAsked_.push_back(languageOffers_.front().name);
                 else if (!languageOffers_.empty()) languageOffers_.erase(languageOffers_.begin());
+                else if (HeldParkOpen()) ForgetHeldPark();
                 else if (languageOpen_ >= 0) languageOpen_ = -1;
                 else if (gamePlayerOpen_) gamePlayerOpen_ = false;
                 else if (editedOpen_ >= 0) editedOpen_ = -1;
@@ -352,6 +361,7 @@ void LauncherUi::HandleEvent(const SDL_Event& e) {
                 else if (licensesOpen_) licensesOpen_ = false;
                 else if (aboutOpen_) aboutOpen_ = false;
                 else if (settingsOpen_) settingsOpen_ = false;
+                else if (modsOpen_ && modAsked_ >= 0) modAsked_ = -1;
                 else if (modsOpen_) modsOpen_ = false;
                 else if (screen_ == Screen::Result || screen_ == Screen::Play) screen_ = Screen::Home;
             }
@@ -396,6 +406,7 @@ void LauncherUi::OfferPaths(const std::vector<std::string>& paths) {
     editedOpen_ = -1;
     missingOpen_ = -1;
     armedRemove_ = -1;
+    modAsked_ = -1;
     if (backend_.Running()) {
         queued_.push_back(paths);
         ShowNotice("Added: checked as soon as this one is done", false);
@@ -576,6 +587,7 @@ void LauncherUi::ShowSettings(bool open) {
 
 void LauncherUi::ShowMods(bool open) {
     if (open && !modsOpen_) modsExpanded_.clear();   // the box opens with every row closed
+    modAsked_ = -1;
     modsOpen_ = open && modsShown_;
 }
 
@@ -613,13 +625,67 @@ bool LauncherUi::Ps1Stale() const { return StaleContent() != nullptr; }
 void LauncherUi::SetMods(const std::vector<ModRow>& mods) {
     modsShown_ = true;
     mods_ = mods;
+    modAsked_ = -1;
     modOn_.clear();
     for (const ModRow& mod : mods_) modOn_.push_back(mod.locked.empty() && backend_.Setting(ModKey(mod.id)) == "1");
+    heldPark_ = launcher::ReadHeldPark(backend_.Setting(launcher::kHeldParkKey));
+    ForgetAnsweredPark();
+}
+
+launcher::HeldParkOffer LauncherUi::HeldParkOfferNow() const {
+    return launcher::OfferFor(heldPark_, [&](const std::string& id) {
+        const auto row = std::find_if(mods_.begin(), mods_.end(), [&](const ModRow& mod) { return mod.id == id; });
+        if (row == mods_.end()) return launcher::HeldMod::kNotHere;
+        const size_t index = static_cast<size_t>(row - mods_.begin());
+        std::string why;
+        return modOn_[index] ? launcher::HeldMod::kOn
+               : ModAllowed(index, why) ? launcher::HeldMod::kCanTurnOn : launcher::HeldMod::kCannotTurnOn;
+    });
+}
+
+bool LauncherUi::HeldParkOpen() const {
+    return !heldPark_.Empty() && screen_ == Screen::Home && !backend_.Running() && !aboutOpen_ && !settingsOpen_ &&
+           !modsOpen_ && editedOpen_ < 0 && missingOpen_ < 0 && languageOffers_.empty() &&
+           HeldParkOfferNow().kind != launcher::HeldParkOffer::Kind::kNothing;
+}
+
+void LauncherUi::ForgetHeldPark() {
+    heldPark_ = {};
+    std::string ignored;   // kept, it is only shown once more
+    backend_.SaveSetting(launcher::kHeldParkKey, "", ignored);
+}
+
+// The note has done its work once every mod it names is on, also when the player turned them on in the Mods box.
+void LauncherUi::ForgetAnsweredPark() {
+    if (!heldPark_.Empty() && HeldParkOfferNow().kind == launcher::HeldParkOffer::Kind::kNothing) ForgetHeldPark();
 }
 
 void LauncherUi::SetModsReader(std::function<std::vector<ModRow>()> reader) {
     modsReader_ = std::move(reader);
     if (modsReader_) SetMods(modsReader_());
+}
+
+std::string LauncherUi::ModQuestion(size_t index, bool on) const {
+    const ModRow& mod = mods_[index];
+    if (on && mod.saves == ModSaves::kNeedsMod)
+        return "Turn on " + mod.name + "? From now on, a saved park that uses anything from it will open only while it is on.";
+    if (on && mod.saves == ModSaves::kPermanent)
+        return "Turn on " + mod.name + "? What it changes in a saved park cannot be undone, even by turning it off again.";
+    if (!on && mod.saves == ModSaves::kNeedsMod)
+        return "Turn off " + mod.name + "? Saved parks that use anything from it will not open until it is on again. "
+               "They are kept as they are.";
+    return "";
+}
+
+void LauncherUi::SwitchMod(size_t index, bool on) {
+    std::string err;
+    if (backend_.SaveSetting(ModKey(mods_[index].id), on ? "1" : "0", err)) {
+        modOn_[index] = on;
+        modsMessage_.clear();
+        ForgetAnsweredPark();
+    } else {
+        modsMessage_ = "Cannot keep the setting: " + err;
+    }
 }
 
 int LauncherUi::ModsOn() const {
@@ -709,7 +775,7 @@ std::string LauncherUi::RelaunchWaitsFor() const {
     if (fileDialogs_ > 0) return "the file window is closed";
     if (screen_ != Screen::Home || gameDataReturn_ || playChosen_) return "you are back on the first screen";
     if (aboutOpen_ || settingsOpen_ || modsOpen_ || licensesOpen_ || editedOpen_ >= 0 || missingOpen_ >= 0 ||
-        !languageOffers_.empty())
+        !languageOffers_.empty() || HeldParkOpen())
         return "the open box is closed";
     if (input_.down || input_.pressed || input_.released || noticeLeft_ > 0) return "you are done here";
     // A game of this data folder still playing (opened from a launcher before this one). On Windows the switch cannot
@@ -741,7 +807,7 @@ void LauncherUi::PollRelaunch(float dt) {
     relaunchIdle_ = 0;
     // The banner says what it waits for; where it is hidden (another screen, a box over the home) a notice does, once.
     const bool hidden = screen_ != Screen::Home || aboutOpen_ || settingsOpen_ || modsOpen_ || editedOpen_ >= 0 ||
-                        missingOpen_ >= 0 || !languageOffers_.empty();
+                        missingOpen_ >= 0 || !languageOffers_.empty() || HeldParkOpen();
     if (relaunchTold_ || !hidden || noticeLeft_ > 0) return;
     relaunchTold_ = true;
     ShowNotice("Version " + updater_->StagedVersion() + " is ready. The launcher relaunches when " + waits, false);
@@ -886,7 +952,7 @@ float LauncherUi::DrawUpdateBanner(const Rect& w, float top) {
         return pressed;
     };
     auto openPage = [&](const std::string& url) {
-        if (!SDL_OpenURL(url.c_str())) ShowNotice(std::string("Could not open the page: ") + SDL_GetError(), true);
+        if (!openUrl_(url.c_str())) ShowNotice(std::string("Could not open the page: ") + SDL_GetError(), true);
     };
     std::string line;
     switch (phase) {
@@ -912,28 +978,30 @@ float LauncherUi::DrawUpdateBanner(const Rect& w, float top) {
             break;
         default: {
             line = "Version " + updater_->Found() + " is out";
-            // A launcher installed by the install script updates itself and relaunches; the Flatpak (Linux) is updated by
-            // the themepark command on the host, outside the sandbox, so it says so; an AppImage (Linux, APPIMAGE set by
-            // its runtime) is never replaced from inside, so it says to download the new one and opens the release page;
-            // any other opens the release page.
+            // A launcher installed by the install script, and an AppImage whose file can be replaced, updates itself and
+            // relaunches; the Flatpak (Linux) is updated from outside its sandbox, by the themepark command where the
+            // installer wrote it, else by installing the release page's new one, so it says which (update::FlatpakByHand);
+            // an AppImage that cannot be replaced says to download the new one and opens the release page; any other opens
+            // the release page.
             const bool go = button("update-go", updater_->ButtonText(), ButtonKind::Go,
                                    !updater_->Offline() && phase == Phase::Idle);
             updateButtonRect_ = {x + 8, by, r.Right() - 8 - (x + 8), bh};
             if (go) {
-                if (updater_->ScriptInstall()) updater_->Update();
-#ifdef __linux__
-                else if (std::getenv("FLATPAK_ID") != nullptr)
-                    ShowNotice("To update, open a terminal and type: themepark update", false);
-                else if (std::getenv("APPIMAGE") != nullptr) {
-                    ShowNotice("To update, download the new AppImage from the release page", false);
-                    openPage(updater_->WhatsNewUrl());
+                if (updater_->UpdatesItself()) updater_->Update();
+                else if (updater_->InFlatpak()) {
+                    const update::ByHand hand = updater_->FlatpakByHand();
+                    ShowNotice(hand.notice, false);
+                    if (hand.page) openPage(updater_->WhatsNewUrl());
                 }
-#endif
+                else if (updater_->AppImage()) {
+                    openPage(updater_->WhatsNewUrl());
+                    ShowNotice(updater_->DownloadNotice(), false);
+                }
                 else openPage(updater_->WhatsNewUrl());
             }
             if (button("update-whats-new", "What's new", ButtonKind::Quiet, true)) openPage(updater_->WhatsNewUrl());
             if (updater_->Offline()) {
-                const char* offline = "No internet connection";
+                const char* offline = updater_->NoTool() ? "Install curl or wget to update" : "No internet connection";
                 const float ow = text_.Width(style::kSmallBold, offline);
                 x -= ow;
                 text_.Draw(style::kSmallBold, x, r.CentreY() - text_.LineHeight(style::kSmallBold) * 0.5f, offline,
@@ -1270,6 +1338,75 @@ void LauncherUi::DrawLanguageAsk(const Rect& w) {
 #else
     (void)w;
 #endif
+}
+
+// The language offer's box for a park the game did not open: what it needs, one line a mod with the Mods box's question for
+// it (ModQuestion), and one button that turns them all on; or, when that would not open the park, what stands in the way.
+void LauncherUi::DrawHeldPark(const Rect& w) {
+    const launcher::HeldParkOffer offer = HeldParkOfferNow();
+    const bool turnOn = offer.kind == launcher::HeldParkOffer::Kind::kTurnOn;
+    const auto index = [&](const std::string& id) {
+        return static_cast<size_t>(std::find_if(mods_.begin(), mods_.end(), [&](const ModRow& m) { return m.id == id; }) - mods_.begin());
+    };
+    heldParkTitle_ = !turnOn ? kHeldParkCannot : offer.off.size() == 1 ? kHeldParkOne : kHeldParkMore;
+    const size_t named = offer.absent.size() > 4 ? 3 : offer.absent.size();   // more would not fit the smallest window
+    for (size_t i = 0; i < named; ++i)
+        heldParkLines_.push_back("It needs " + offer.absent[i] + ", a mod this copy of the game does not have.");
+    if (named < offer.absent.size())
+        heldParkLines_.push_back("It needs " + std::to_string(offer.absent.size() - named) + " more mods this copy of the game does not have.");
+    for (const std::string& id : offer.blocked) {
+        std::string why;
+        ModAllowed(index(id), why);
+        heldParkLines_.push_back("It needs " + mods_[index(id)].name + ", which cannot be turned on yet. " + why);
+    }
+    for (const std::string& id : offer.off) {
+        const std::string question = turnOn ? ModQuestion(index(id), true) : "";
+        heldParkLines_.push_back(!turnOn             ? "It needs " + mods_[index(id)].name + ", which is off."
+                                 : question.empty() ? "Turn on " + mods_[index(id)].name + "?"
+                                                    : question);
+    }
+    if (heldPark_.goldRides > 0)
+        heldParkLines_.push_back("It also needs " + std::to_string(heldPark_.goldRides) +
+                                 (heldPark_.goldRides == 1 ? " ride" : " rides") + " of the Gold Edition.");
+    if (heldPark_.others) heldParkLines_.push_back(kHeldParkOthers);
+
+    const float badgeR = 24, pw = std::min(w.w - 2 * metric::kMargin, 640.0f), tw = pw - 40 - 2 * badgeR - 16;
+    const float lh = text_.LineHeight(style::kBody);
+    float textH = 2 + text_.LineHeight(style::kHeadline) * text_.Wrap(style::kHeadline, heldParkTitle_, tw).size() + 6 +
+                  lh * text_.Wrap(style::kBody, kHeldParkKept, tw).size() + 6;
+    for (const std::string& line : heldParkLines_) textH += lh * text_.Wrap(style::kBody, line, tw - 18).size() + 2;
+    const float ph = 40 + std::max(textH, 2 * badgeR) + 18 + 38;
+    const Rect panel{w.CentreX() - pw * 0.5f, w.CentreY() - ph * 0.5f, pw, ph};
+    canvas_.FillRound(w, 0, colour::kDim);
+    ui_.Panel(panel, colour::kYellowSoft, colour::kYellow);
+    const Rect in = panel.Inset(20);
+    DrawWarningBadge(in.x + badgeR, in.y + badgeR, badgeR);
+    const float tx = in.x + 2 * badgeR + 16;
+    float y = in.y + 2;
+    y += text_.DrawWrapped(style::kHeadline, tx, y, tw, heldParkTitle_, colour::kInk) + 6;
+    y += text_.DrawWrapped(style::kBody, tx, y, tw, kHeldParkKept, colour::kInk) + 6;
+    for (const std::string& line : heldParkLines_) {
+        canvas_.FillCircle(tx + 5, y + lh * 0.5f, 3.5f, colour::kOrangeDeep);
+        y += text_.DrawWrapped(style::kBody, tx + 18, y, tw - 18, line, colour::kInk) + 2;
+    }
+    y = std::max(y, in.y + 2 * badgeR) + 18;
+    const char* no = turnOn ? "Keep off" : "Close";
+    const float yesW = ui_.ButtonWidth("Yes, turn on"), noW = ui_.ButtonWidth(no);
+    if (turnOn) heldParkYesRect_ = {in.Right() - yesW, y, yesW, 38};
+    heldParkNoRect_ = {(turnOn ? heldParkYesRect_.x - 12 : in.Right()) - noW, y, noW, 38};
+    if (ui_.Button("held-park-no", heldParkNoRect_, no, ButtonKind::Quiet)) {
+        ForgetHeldPark();
+    } else if (turnOn && ui_.Button("held-park-yes", heldParkYesRect_, "Yes, turn on", ButtonKind::Go)) {
+        for (const std::string& id : offer.off) {   // the last one on takes the note away (SwitchMod)
+            std::string why;
+            if (!ModAllowed(index(id), why)) return;   // two that cannot be on together: the box stays and says so
+            SwitchMod(index(id), true);
+            if (modsMessage_.empty()) continue;
+            ShowNotice(modsMessage_, true);   // the box stays, with the mods that are still off
+            modsMessage_.clear();
+            return;
+        }
+    }
 }
 
 void LauncherUi::DrawLanguageOffer(const Rect& w) {
@@ -2217,7 +2354,10 @@ void LauncherUi::DrawSettings(const Rect& w) {
         float ty = row.y + (row.h - text_.LineHeight(style::kBodyBold) - text_.LineHeight(style::kSmall)) * 0.5f;
         text_.Draw(style::kBodyBold, row.x + 12, ty, "Check for updates", colour::kInk);
         text_.Draw(style::kSmall, row.x + 12, ty + text_.LineHeight(style::kBodyBold),
-                   text_.Fit(style::kSmall, "At each start, asks GitHub for a new version and the online server's address",
+                   text_.Fit(style::kSmall,
+                             updater_ != nullptr && updater_->NoTool()
+                                 ? "Not possible on this computer yet: install curl or wget, then open the launcher again"
+                                 : "At each start, asks GitHub for a new version and the online server's address",
                              row.w - 12 - 56 - 24, false),
                    colour::kInkSoft);
         checkUpdatesRect_ = {row.Right() - 12 - 56, row.CentreY() - 16, 56, 32};
@@ -2309,14 +2449,25 @@ static std::string ModEditionsLine(const ModRow& mod) {
     return line;
 }
 
+// What an opened row says of saved games.
+static const char* ModSavesLine(ModSaves saves) {
+    switch (saves) {
+        case ModSaves::kNone: return "Saved games: unchanged";
+        case ModSaves::kValues: return "Saved games: a park saved with it on opens and plays with it off; some values in it differ";
+        case ModSaves::kNeedsMod: return "Saved games: a park that uses anything from it opens only while it is on";
+        case ModSaves::kPermanent: return "Saved games: what it changes in a park cannot be undone";
+    }
+    return "";
+}
+
 void LauncherUi::DrawMods(const Rect& w) {
     canvas_.FillRound(w, 0, colour::kDim);
     float pw = std::min(w.w - 2 * metric::kMargin, 640.0f);
     float titleH = text_.LineHeight(style::kHeadline) + 12;
-    // The mods in their groups (ModCategories), each group under its heading. A row shows the mod's name and one short
-    // line beside its switch, and why the switch is off when it is; a click on it opens the rest (the maintainer, 2026-11-18):
-    // the whole text, the version and author, the editions, saved games and conflicts, wrapped onto as many lines as
-    // they need, never cut (the maintainer, 2026-11-16).
+    // The mods in their groups (ModCategories), each group under its heading. A row shows the mod's name, who made it
+    // ("By X", the maintainer, 2026-12-31) and one short line beside its switch, and why the switch is off when it is; a click on
+    // it opens the rest (the maintainer, 2026-11-18): the whole text, the version and author, the editions, saved games and
+    // conflicts, wrapped onto as many lines as they need, never cut (the maintainer, 2026-11-16).
     const float inW = pw - 40, indent = 36, switchW = 56;
     const float lineW = inW - indent - 12 - switchW - 12, detailW = inW - indent - 16;
     const float small = text_.LineHeight(style::kSmall), smallBold = text_.LineHeight(style::kSmallBold);
@@ -2331,6 +2482,8 @@ void LauncherUi::DrawMods(const Rect& w) {
                 order.push_back(i);
             }
     std::vector<std::vector<std::string>> texts(mods_.size()), whys(mods_.size());
+    std::vector<std::string> asks;   // the open question's lines, under its row's two
+    const float askButtonH = 32;
     std::vector<std::vector<std::pair<std::string, bool>>> facts(mods_.size());   // a line, and whether it is in red
     std::vector<float> rowHs(mods_.size()), openHs(mods_.size());
     for (size_t i = 0; i < mods_.size(); ++i) {
@@ -2340,8 +2493,13 @@ void LauncherUi::DrawMods(const Rect& w) {
         if (!why.empty()) whys[i] = text_.Wrap(style::kSmallBold, why, lineW);
         openHs[i] = headH + (whys[i].empty() ? 0.0f : 2 + static_cast<float>(whys[i].size()) * smallBold);
         rowHs[i] = openHs[i];
+        if (modAsked_ == static_cast<int>(i)) {
+            asks = text_.Wrap(style::kSmallBold, ModQuestion(i, !modOn_[i]), detailW);
+            rowHs[i] += static_cast<float>(asks.size()) * smallBold + 8 + askButtonH + 12;
+        }
         if (!ModExpanded(i)) continue;
-        // Open: the text, then the facts in the softer ink (saved games in red where a mod changes them).
+        // Open: the text, then the facts in the softer ink (saved games in red where parks will need the mod
+        // or stay changed).
         texts[i] = text_.Wrap(style::kSmall, mod.text, detailW);
         std::string conflict = "Conflicts: none";
         if (!mod.conflicts.empty()) {
@@ -2356,8 +2514,7 @@ void LauncherUi::DrawMods(const Rect& w) {
         const std::pair<std::string, bool> lines[] = {
             {"Version " + mod.version + ", by " + mod.author, false},
             {ModEditionsLine(mod), false},
-            {mod.changesSaves ? "Saved games: a park saved with it on differs from the original's" : "Saved games: unchanged",
-             mod.changesSaves},
+            {ModSavesLine(mod.saves), mod.saves == ModSaves::kNeedsMod || mod.saves == ModSaves::kPermanent},
             {conflict, false}};
         for (const auto& [fact, red] : lines)
             for (const std::string& line : text_.Wrap(red ? style::kSmallBold : style::kSmall, fact, detailW))
@@ -2398,6 +2555,8 @@ void LauncherUi::DrawMods(const Rect& w) {
     modSwitchRects_.assign(mods_.size(), Rect{});
     modRowRects_.assign(mods_.size(), Rect{});
     modOpenRects_.assign(mods_.size(), Rect{});
+    modCreditRects_.assign(mods_.size(), Rect{});
+    for (std::vector<std::string>& lines : modFactsShown_) lines.assign(mods_.size(), "");
     modHeadings_.clear();
     modHeadingRects_.clear();
     if (mods_.empty()) {
@@ -2408,6 +2567,8 @@ void LauncherUi::DrawMods(const Rect& w) {
         y += 50;
     }
     std::string toggled;   // the id of a row opened or closed this frame
+    int answered = -1;     // the open question's answer this frame: 1 yes, 0 no
+    int ask = modAsked_;   // the row whose question the next frame shows
     size_t shade = 0;
     for (size_t k = 0; k < order.size(); ++k) {
         const size_t i = order[k];
@@ -2430,8 +2591,14 @@ void LauncherUi::DrawMods(const Rect& w) {
                            expanded))
             toggled = mod.id;
         float ty = row.y + 10;
-        text_.Draw(style::kBodyBold, row.x + indent, ty, text_.Fit(style::kBodyBold, mod.name, lineW, false),
-                   colour::kInk);
+        // The name gives way to the credit where both do not fit: a mod's maker is always named.
+        const std::string credit = text_.Fit(style::kSmall, ModCredit(i), lineW * 0.5f, false);
+        const float creditW = text_.Width(style::kSmall, credit), creditGap = 8;
+        const std::string name = text_.Fit(style::kBodyBold, mod.name, lineW - creditGap - creditW, false);
+        text_.Draw(style::kBodyBold, row.x + indent, ty, name, colour::kInk);
+        modCreditRects_[i] = {row.x + indent + text_.Width(style::kBodyBold, name) + creditGap,
+                              ty + text_.Ascent(style::kBodyBold) - text_.Ascent(style::kSmall), creditW, small};
+        text_.Draw(style::kSmall, modCreditRects_[i].x, modCreditRects_[i].y, credit, colour::kInkSoft);
         ty += text_.LineHeight(style::kBodyBold);
         text_.Draw(style::kSmall, row.x + indent, ty, text_.Fit(style::kSmall, ModSummary(i), lineW, false),
                    colour::kInkSoft);
@@ -2441,6 +2608,25 @@ void LauncherUi::DrawMods(const Rect& w) {
             ty += smallBold;
         }
         ty += 10;
+        const bool asked = modAsked_ == static_cast<int>(i);
+        if (asked) {
+            for (const std::string& line : asks) {
+                text_.Draw(style::kSmallBold, row.x + indent, ty, line, colour::kRed);
+                ty += smallBold;
+            }
+            ty += 8;
+            const bool turnOn = !modOn_[i];
+            const char* yes = turnOn ? "Yes, turn on" : "Yes, turn off";
+            const char* no = turnOn ? "Keep off" : "Keep on";
+            modAskYesRect_ = {row.x + indent, ty, ui_.ButtonWidth(yes), askButtonH};
+            modAskNoRect_ = {modAskYesRect_.Right() + 8, ty, ui_.ButtonWidth(no), askButtonH};
+            if (ui_.Button("mod-ask-yes-" + mod.id, modAskYesRect_, yes, ButtonKind::Danger, !busy)) answered = 1;
+            if (ui_.Button("mod-ask-no-" + mod.id, modAskNoRect_, no, ButtonKind::Quiet)) answered = 0;
+            ty += askButtonH + 12;
+            const float below = ty - (bodyTop + shown);
+            if (modAskReveal_ && below > 0) ui_.ScrollBy("mods", below);
+            modAskReveal_ = false;
+        }
         for (const std::string& line : texts[i]) {
             text_.Draw(style::kSmall, row.x + indent, ty, line, colour::kInk);
             ty += small;
@@ -2450,22 +2636,33 @@ void LauncherUi::DrawMods(const Rect& w) {
             text_.Draw(red ? style::kSmallBold : style::kSmall, row.x + indent, ty, line,
                        red ? colour::kRed : colour::kInkSoft);
             ty += small;
+            for (int only = 0; only <= (red ? 1 : 0); ++only)
+                modFactsShown_[only][i] += (modFactsShown_[only][i].empty() ? "" : " ") + line;
         }
 
         // A mod that is on can always be switched off; one that is off, only where it can be on.
         bool on = modOn_[i];
         modSwitchRects_[i] = {row.Right() - 12 - switchW, row.y + headH * 0.5f - 16, switchW, 32};
         if (ui_.Toggle("mod-" + mod.id, modSwitchRects_[i], on, !busy && (on || whys[i].empty()))) {
-            std::string err;
-            if (backend_.SaveSetting(ModKey(mod.id), on ? "1" : "0", err)) {
-                modOn_[i] = on;
-                modsMessage_.clear();
+            // One that parks need, or that changes them for good, asks first and moves on yes; the switch pressed again
+            // while its question is open closes it.
+            if (ask == static_cast<int>(i)) {
+                ask = -1;
+            } else if (!ModQuestion(i, on).empty()) {
+                ask = static_cast<int>(i);
+                modAskReveal_ = true;
             } else {
-                modsMessage_ = "Cannot keep the setting: " + err;
+                SwitchMod(i, on);
+                ask = -1;
             }
         }
         y += rowHs[i] + 6;
     }
+    if (answered >= 0) {
+        if (answered == 1) SwitchMod(static_cast<size_t>(modAsked_), !modOn_[static_cast<size_t>(modAsked_)]);
+        ask = -1;
+    }
+    modAsked_ = ask;
     if (!toggled.empty()) {
         auto at = std::find(modsExpanded_.begin(), modsExpanded_.end(), toggled);
         if (at == modsExpanded_.end())
@@ -2825,7 +3022,8 @@ void LauncherUi::Frame(float dt, float width, float height, float scale) {
         gameDataReturn_ = false;
     }
     const bool languageOffer = !languageOffers_.empty();
-    bool overlay = aboutOpen_ || settingsOpen_ || modsOpen_ || editedOpen_ >= 0 || missingOpen_ >= 0 || languageOffer;
+    const bool heldPark = HeldParkOpen();
+    bool overlay = aboutOpen_ || settingsOpen_ || modsOpen_ || editedOpen_ >= 0 || missingOpen_ >= 0 || languageOffer || heldPark;
     if (!settingsOpen_) languageOpen_ = -1;
     if (!settingsOpen_) gamePlayerOpen_ = false;
     if (settingsOpen_ && !settingsWereOpen_) {   // opened: the edition chosen to play and its last player, as they are now
@@ -2863,7 +3061,7 @@ void LauncherUi::Frame(float dt, float width, float height, float scale) {
         case Screen::Play: DrawPlay(screen); break;
         case Screen::Starting: DrawStarting(screen); break;
     }
-    if (overlay && !languageOffer) {
+    if (overlay && !languageOffer && !heldPark) {
         tilesShown_ = false;   // under the box
         readyShown_ = false;
         ui_.SetInteractive(!dragging_);
@@ -2883,6 +3081,13 @@ void LauncherUi::Frame(float dt, float width, float height, float scale) {
     if (languageOffer) {
         ui_.SetInteractive(!dragging_);
         DrawLanguageOffer(window);
+    }
+    heldParkYesRect_ = heldParkNoRect_ = Rect{};
+    heldParkTitle_.clear();
+    heldParkLines_.clear();
+    if (heldPark) {
+        ui_.SetInteractive(!dragging_);
+        DrawHeldPark(window);
     }
     dropOverlay_ = DrawDropOverlay(window);
     if (!settingsOpen_) onlineServerEditing_ = false;

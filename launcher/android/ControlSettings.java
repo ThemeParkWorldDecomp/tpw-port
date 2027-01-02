@@ -73,7 +73,7 @@ final class ControlSettings {
             file.finishWrite(output);
         } catch (IOException error) {
             file.failWrite(output);
-            android.util.Log.e("TPWControls", "Could not save controls", error);
+            android.util.Log.e("TPWControls", "Could not save controls: " + AndroidFiles.where(error));
         }
     }
 

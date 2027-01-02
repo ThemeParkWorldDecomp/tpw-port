@@ -311,7 +311,7 @@ jobs:
             grep -F " v$VERSION" "$name/version.txt"
             (cd "$cwd" && HOME="$home" xvfb-run -a -s "-screen 0 1280x800x24" "$@" --frames 60 --dump-frames "$frames" \
               --dump-limit 4) 2>&1 | tee "$name/run.txt"
-            grep -F "log: $home/.local/share/STP-TPW Launcher/logs/launcher.log" "$name/run.txt"
+            grep -F "log: ~/.local/share/STP-TPW Launcher/logs/launcher.log" "$name/run.txt"   # the home folder is ~ there too
             grep -F "v$VERSION" "$home/.local/share/STP-TPW Launcher/logs/launcher.log"
             ls "$frames"/launcher-frame-*.bmp
             if [ -n "$(ls -A "$cwd")" ]; then
@@ -380,7 +380,8 @@ jobs:
           if [ -f "$appimage" ]; then
             linux_appimage="- Linux (x86-64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 or newer), with nothing
             to install: $appimage. Make it executable (\`chmod +x $appimage\`, or Properties, Allow executing as a
-            program) and run it. To update, download the new one from the newest release."
+            program) and run it. To update, press Update and Relaunch in the launcher (from 0.8.0 or older, download this
+            one instead)."
           else
             echo "::warning::the AppImage did not build, so this release has none (the appimage job says why)"
             linux_appimage="- Linux: no AppImage in this release (the one line above builds the launcher)."

@@ -43,6 +43,19 @@ struct Hooks {
     bool guestInspector = false;      // guest_inspector: a click on a visitor with Control held pins the visitor's figures to the right side of the screen (include/GuestInspector.h)
     bool cheatMenu = false;           // cheat_menu: F10 opens a panel for the game's cheats, with a button for each that does something (include/CheatMenu.h)
     bool patrolManager = false;       // patrol_manager: a list of the staff and their numbered patrol zones on the park map (include/PatrolManager.h)
+    bool sideshowEnjoyment = false;   // sideshow_enjoyment: visitors judge a sideshow as a game and not as a ride, and a loss costs them less (include/SideshowEnjoyment.h)
+    bool largeCrowds = false;         // large_crowds: visitors go on coming past 1,500, up to 10,000 (include/LargeCrowds.h)
+    bool refreshSavedCapacities = false;   // refresh_saved_capacities: a loaded park's shops, toilets and sideshows below today's starting capacity are raised to it (include/SavedCapacities.h)
+    bool liveServiceCounter = false;   // live_service_counter: the customers' row of the toilet, shop and sideshow panels shows how many are being served now, of how many can be (include/ServiceCounter.h)
+};
+
+// What a mod does to saved parks (mod.json's "saves": "none", "values", "needs-mod", "permanent"). An older mod.json's
+// "changes_saves" false is kNone, and true is kValues, or kNeedsMod for a mod with rides.
+enum class SaveLevel : uint8_t {
+    kNone,       // a park saved with it on is the same file as without it
+    kValues,     // a park saved with it on opens and plays without it; some ordinary values in it differ
+    kNeedsMod,   // a park with the mod's things in it opens only with the mod on; without it, it is refused and kept
+    kPermanent   // a park is changed for good: it stays changed with the mod off
 };
 
 // A compiled-in mod, as its mod.json describes it.
@@ -55,7 +68,7 @@ struct Mod {
     std::string text;      // what it does, for the player
     uint8_t editions = 0;  // Edition bits
     std::vector<std::string> conflicts;   // ids of mods it cannot be on with
-    bool changesSaves = false;            // a saved game made with it on differs from the original's
+    SaveLevel saves = SaveLevel::kNone;   // what it does to saved parks
     std::vector<std::string> hooks;       // the TPW_MOD_HOOK names it switches on
     void (*switchOn)(Hooks& hooks) = nullptr;   // its own code: sets the fields of its hooks
     std::string content;   // its content's folder in the data folder's assets (mod.json's "content", optional): ps1, tpi.
@@ -71,6 +84,19 @@ struct Mod {
 // Generated at configure time (mods_catalog.cpp in the build folder, from platform/mods.cmake).
 const std::vector<Mod>& Catalog();
 
+// Who owns a number a saved park keeps (tpw-mods's NUMBERS.md): one of its rows, but for the free and the closed ones.
+enum class NumberKind : uint8_t {
+    kRide,   // a .sam's Info.DownloadedRideNumber, 201 to 255 for the mods: a park file's header has a bit for each it needs
+    kType    // a .sam's Info.Id: each ride, shop, sideshow and feature of a park is saved by it
+};
+struct NumberClaim {
+    NumberKind kind = NumberKind::kRide;
+    uint32_t first = 0, last = 0;
+    std::string owner;   // a mod's id (Mod::id), or "original" for the block of types the original's own are in
+    std::string name;    // the name of an owner this build has not got (a mod still to come); empty for the others
+};
+const std::vector<NumberClaim>& Numbers();
+
 // launcher.ini's key of a mod: "1" on, absent or "0" off.
 inline std::string Key(const Mod& mod) { return "mod." + mod.id; }
 
@@ -81,8 +107,12 @@ inline std::string Key(const Mod& mod) { return "mod." + mod.id; }
 // include/TpiWorlds.h's gModTpiWorlds and gModTpiIslands, include/EntertainerSecondActs.h's gModEntertainerSecondActs,
 // include/StaffHiring.h's gModUnlimitedStaff, include/QuickFireStaff.h's gModQuickFireStaff,
 // include/AdmissionGuide.h's gModAdmissionGuide, include/GuestInspector.h's gModGuestInspector,
-// include/CheatMenu.h's gModCheatMenu and
-// include/PatrolManager.h's gModPatrolManager). Before the game starts, once; never called, the game's hooks stay off.
+// include/CheatMenu.h's gModCheatMenu,
+// include/PatrolManager.h's gModPatrolManager,
+// include/SideshowEnjoyment.h's gModSideshowEnjoyment,
+// include/LargeCrowds.h's gModLargeCrowds,
+// include/SavedCapacities.h's gModRefreshSavedCapacities and
+// include/ServiceCounter.h's gModLiveServiceCounter). Before the game starts, once; never called, the game's hooks stay off.
 void Apply(const Hooks& hooks);
 
 }  // namespace tpw::mods

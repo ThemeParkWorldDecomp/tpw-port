@@ -1,6 +1,9 @@
 // content_overlay.cpp: a mod's content rides laid over the game folder (content_overlay.h).
 #include "content_overlay.h"
 #include "path_text.h"
+#ifdef TPW_PORT_FIX
+#include "SavedMods.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -128,6 +131,10 @@ static void ScanContent(const fs::path& root, const fs::path& gameDir, std::vect
                                std::to_string(kContentFirstNumber) + " to " + std::to_string(kContentLastNumber));
                         continue;
                     }
+                    if (ride.number == kLargeCrowdsParkNumber) {
+                        refuse("Info.DownloadedRideNumber " + std::to_string(ride.number) + " is kept for the parks of the Large crowds mod");
+                        continue;
+                    }
                     const auto same = std::find_if(rides.begin(), rides.end(),
                                                    [&](const ContentRide& r) { return r.number == ride.number; });
                     if (same != rides.end()) {
@@ -232,31 +239,79 @@ static std::string Count(size_t count, const std::string& one) {
     return std::to_string(count) + " " + one + (count == 1 ? "" : "s");
 }
 
+static std::vector<RideNumberOwner>& NumberOwners() {
+    static std::vector<RideNumberOwner> owners;
+    return owners;
+}
+
+void KnowRideNumberOwners(const std::vector<RideNumberOwner>& owners) { NumberOwners() = owners; }
+
+// Who has the ride number (or, with `type`, the ride type) `number`; null when no mod known here has it.
+static const RideNumberOwner* NumberOwner(bool type, uint32_t number) {
+    for (const RideNumberOwner& owner : NumberOwners())
+        if (owner.type == type && number >= owner.first && number <= owner.last) return &owner;
+    return nullptr;
+}
+
+// The end of a message: what the player can do (`what`, "Turn those rides on in the launcher"), or, when it is empty,
+// that the park needs `them` and this game cannot get them.
+static std::string MissingRidesEnd(MissingRidesPlace place, const std::string& what, const std::string& them) {
+    switch (place) {
+    case MissingRidesPlace::kOwnPark:
+        return what.empty() ? "It has been kept as it was, and cannot be played without " + them + "."
+                            : "It has been kept as it was. " + what + ", then play it again.";
+    case MissingRidesPlace::kOnlinePark:
+        return what.empty() ? "It cannot be visited without " + them + "." : what + " to visit it.";
+    case MissingRidesPlace::kLoadedPark:
+        return what.empty() ? "It cannot be loaded without " + them + "." : what + " to load it.";
+    }
+    return "";
+}
+
 // The message for a park whose ride records need ride type `type`.
 static std::string MissingRideTypeText(uint32_t type, MissingRidesPlace place) {
     // the Theme Park Inc converter's world blocks (assets/tpi_convert.cpp kWorlds: 5000, 6000 and 7000)
     const bool tpi = type >= 5000 && type < 8000;
-    std::string text = std::string("This park needs ") + (tpi ? "a Theme Park Inc ride" : "a ride") + " this game hasn't got (ride number " +
-                       std::to_string(type) + ")" +
-                       (tpi ? ", most likely one of the SimCoaster Bonus Disk's: Depth Charge or Wilbur's Wind Rush. " : ". ");
-    const std::string what = tpi ? "Add the Bonus Disk in the launcher" : "Turn on or import the rides it was built with in the launcher";
-    switch (place) {
-    case MissingRidesPlace::kOwnPark:
-        text += "It has been kept as it was. " + what + ", then play it again.";
-        break;
-    case MissingRidesPlace::kOnlinePark:
-        text += what + " to visit it.";
-        break;
-    case MissingRidesPlace::kLoadedPark:
-        text += what + " to load it.";
-        break;
+    const std::string number = " (ride type " + std::to_string(type) + ")";
+    const RideNumberOwner* owner = NumberOwner(true, type);
+    std::string text = "This park needs a ";
+    std::string what;
+    if (tpi) {
+        text += (owner != nullptr ? "ride from the mod " + owner->name + " that" : std::string("Theme Park Inc ride")) +
+                " this game hasn't got" + number + ", most likely one of the SimCoaster Bonus Disk's: Depth Charge or Wilbur's Wind Rush. ";
+        what = owner != nullptr ? "Turn that mod on or add the Bonus Disk in the launcher" : "Add the Bonus Disk in the launcher";
     }
-    return text;
+    else if (owner != nullptr && owner->here) {
+        text += "ride from the mod " + owner->name + " that this game hasn't got" + number + ". ";
+        what = "Turn that mod on in the launcher";
+    }
+    else if (owner != nullptr) text += "ride from the mod " + owner->name + ", which this game does not have" + number + ". ";
+    else if (type < 5000) text += "ride this game hasn't got" + number + ", most likely from a mod this game does not have. ";
+    else text += "ride from a mod this game does not have" + number + ". ";
+    return text + MissingRidesEnd(place, what, "it");
 }
 
-std::string MissingRidesText(const uint8_t* missing, MissingRidesPlace place, uint32_t missingType) {
+namespace {
+
+// The message for a park that needs no ride this game lacks, only the Large crowds mod (kLargeCrowdsParkNumber).
+std::string LargeCrowdsParkText(MissingRidesPlace place) {
+    return "This park has more in it than the game can hold without the Large crowds mod. " +
+           MissingRidesEnd(place, "Turn Large crowds on in the launcher", "it");
+}
+
+}  // namespace
+
+std::string MissingRidesText(const uint8_t* missing, MissingRidesPlace place, uint32_t missingType, bool badThings) {
+    if (badThings) {
+        std::string text = "This park's file is damaged, or the park has more in it than this game can hold. It has been kept as it was. ";
+        if (place == MissingRidesPlace::kLoadedPark) text += "The park you were in was closed without saving it. ";
+        return text + "If it was played with the Large crowds mod, turn that on in the launcher, then play it again.";
+    }
     if (missingType != 0) return MissingRideTypeText(missingType, place);
     size_t gold = 0, unknown = 0;
+    // the rides no content folder here has, by the mod that owns their numbers
+    std::vector<std::pair<const RideNumberOwner*, size_t>> owned;
+    bool largeCrowds = false;
     // each known mod's titles of the rides the park needs, in the mods' order
     std::vector<std::vector<std::string>> named(KnownMods().size());
     std::vector<std::vector<ContentRide>> scanned(KnownMods().size());
@@ -265,6 +320,10 @@ std::string MissingRidesText(const uint8_t* missing, MissingRidesPlace place, ui
         if ((missing[(number - 1) >> 3] & (1 << ((number - 1) & 7))) == 0) continue;
         if (number < kContentFirstNumber) {
             ++gold;
+            continue;
+        }
+        if (number == kLargeCrowdsParkNumber) {
+            largeCrowds = true;
             continue;
         }
         bool found = false;
@@ -276,7 +335,14 @@ std::string MissingRidesText(const uint8_t* missing, MissingRidesPlace place, ui
                 break;
             }
         }
-        if (!found) ++unknown;
+        if (found) continue;
+        const RideNumberOwner* owner = NumberOwner(false, static_cast<uint32_t>(number));
+        const auto known = std::find_if(owned.begin(), owned.end(), [&](const auto& entry) {
+            return owner != nullptr && entry.first->name == owner->name;
+        });
+        if (owner == nullptr) ++unknown;
+        else if (known != owned.end()) ++known->second;
+        else owned.push_back({owner, 1});
     }
     std::vector<std::string> parts;
     if (gold > 0) parts.push_back(Count(gold, "Gold Edition ride"));
@@ -286,22 +352,56 @@ std::string MissingRidesText(const uint8_t* missing, MissingRidesPlace place, ui
         if (named[i].size() > 4) titles.push_back(std::to_string(named[i].size() - 4) + " more");
         parts.push_back(JoinAnd(titles) + " (" + KnownMods()[i].name + ")");
     }
-    if (unknown > 0) parts.push_back(Count(unknown, "ride") + " made from a PlayStation disc");
-    std::string text = "This park needs rides this game hasn't got: " + JoinAnd(parts) + ". ";
-    switch (place) {
-    case MissingRidesPlace::kOwnPark:
-        text += "It has been kept as it was. Turn those rides on in the launcher, then play it again.";
-        break;
-    case MissingRidesPlace::kOnlinePark:
-        text += "Turn those rides on in the launcher to visit it.";
-        break;
-    case MissingRidesPlace::kLoadedPark:
-        text += "Turn those rides on in the launcher to load it.";
-        break;
+    bool canHave = unknown == 0;
+    for (const auto& [owner, count] : owned) {
+        parts.push_back(Count(count, "ride") + " from the mod " + owner->name + (owner->here ? "" : ", which this game does not have"));
+        canHave = canHave && owner->here;
     }
+    if (unknown > 0) parts.push_back(Count(unknown, "ride") + " from a mod this game does not have");
+    if (largeCrowds && parts.empty()) return LargeCrowdsParkText(place);
+    std::string text = "This park needs rides this game hasn't got: " + JoinAnd(parts) + ". ";
+    if (largeCrowds) text += "It also needs the Large crowds mod. ";
+    text += MissingRidesEnd(place, canHave ? std::string("Turn those rides ") + (largeCrowds ? "and that mod " : "") + "on in the launcher" : "", "them");
     // the error dialog shows 511 characters at most (UIMain_ConvertMulti); titles are a .sam's, so cut a long one short
     if (text.size() > 500) text = text.substr(0, 497) + "...";
     return text;
 }
+
+#ifdef TPW_PORT_FIX
+std::string MissingModsText(const savedmods::Refused& refused, MissingRidesPlace place) {
+    // the mods by what the player can do about each
+    std::vector<std::string> off, noFiles, notHere;
+    for (const savedmods::Missing& mod : refused.mods)
+        (mod.state == savedmods::State::kNotHere ? notHere : mod.state == savedmods::State::kNoFiles ? noFiles : off).push_back(mod.name);
+    std::vector<std::string> parts;
+    const auto part = [&](std::vector<std::string> names, const std::string& one, const std::string& more) {
+        if (names.empty()) return;
+        const bool several = names.size() > 1;
+        if (names.size() > 4) {
+            const size_t rest = names.size() - 4;
+            names.resize(4);
+            names.push_back(std::to_string(rest) + " more");
+        }
+        parts.push_back((several ? "the mods " : "the mod ") + JoinAnd(names) + ", " + (several ? more : one));
+    };
+    part(off, "which is off", "which are off");
+    part(noFiles, "whose files have not been added", "whose files have not been added");
+    part(notHere, "which this game does not have", "which this game does not have");
+    std::string text = "This park needs ";
+    for (size_t i = 0; i < parts.size(); ++i) text += (i > 0 ? ", and " : "") + parts[i];
+    text += ". ";
+    if (refused.goldRides > 0) text += "It also needs " + Count(refused.goldRides, "Gold Edition ride") + " this game hasn't got. ";
+    if (refused.others) text += "It also needs rides this game hasn't got. ";
+    const bool one = refused.mods.size() == 1 && refused.goldRides == 0 && !refused.others;
+    const std::string them = one ? "it" : "them";
+    std::string what;
+    if (notHere.empty() && !refused.others)
+        what = noFiles.empty() ? "Turn " + them + " on in the launcher"
+                               : std::string("Add the missing files in the launcher and turn ") + them + " on";
+    text += MissingRidesEnd(place, what, them);
+    if (text.size() > 500) text = text.substr(0, 497) + "...";   // as above
+    return text;
+}
+#endif
 
 }  // namespace tpw

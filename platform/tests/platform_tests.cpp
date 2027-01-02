@@ -28,6 +28,9 @@
 #include "dialogs.h"
 #include "email.h"
 #include "content_overlay.h"
+#ifdef TPW_PORT_FIX
+#include "SavedMods.h"
+#endif
 #include "gold_rides.h"
 #include "tpi_content.h"
 #include "language_pack.h"
@@ -47,9 +50,6 @@
 #include "UI_Base.h"
 #include "fit.h"
 #include "guest_panel.h"
-#ifdef __linux__
-#include "host_linux.h"
-#endif
 #include "handoff.h"
 #include "gdi_text.h"
 #include "resource_fork.h"
@@ -570,9 +570,18 @@ static void TestContentRides(const fs::path& scratch) {
     CHECK(refused.size() == 1 && refused[0] == "data/levels/space/rides/_bad_x: no _bad_x.sam");
     CHECK(tpw::ContentRides()[0].number == 208 && tpw::ContentRides()[0].title == "Romper Stomper");
     CHECK(Same(tpw::FindHostPath("data:levels:space:rides:_romper_208:_romper.md2"), romper / "_romper.md2"));
+    // Number 209 marks the parks of the Large crowds mod: a ride with it is refused.
+    const fs::path fourth = scratch / "fourth";
+    Touch(fourth / "data" / "levels" / "space" / "rides" / "kept" / "kept.sam", "Info.Name \"Kept\"\nInfo.DownloadedRideNumber 209\n");
+    Touch(fourth / "data" / "levels" / "space" / "rides" / "kept" / "kept.md2", "kept model");
+    refused.clear();
+    CHECK(tpw::UseContentRides({fourth}, config.gameDir, &refused) == 0 && refused.size() == 1);
+    CHECK(refused.size() == 1 &&
+          refused[0] == "data/levels/space/rides/kept: Info.DownloadedRideNumber 209 is kept for the parks of the Large crowds mod");
+    CHECK(tpw::UseContentRides({third}, config.gameDir, &refused) == 1);
 
     // The message for a park that needs rides the game has not got: the Gold Edition's counted, a known content mod's
-    // named (on or off), the rest of the content numbers counted.
+    // named (on or off), the rest counted, from the mod that has their numbers or from one this game does not have.
     uint8_t missing[0x20] = {};
     auto need = [&](int number) { missing[(number - 1) >> 3] |= static_cast<uint8_t>(1 << ((number - 1) & 7)); };
     need(10);
@@ -583,28 +592,130 @@ static void TestContentRides(const fs::path& scratch) {
     tpw::KnowContentMods({{"PlayStation rides", content}, {"Second", second}, {"Third", third}, {"Empty", scratch / "nowhere"}});
     CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark) ==
           "This park needs rides this game hasn't got: 2 Gold Edition rides, Aztec Bounce (PlayStation rides), Romper "
-          "Stomper (Third) and 1 ride made from a PlayStation disc. It has been kept as it was. Turn those rides on in the "
-          "launcher, then play it again.");
+          "Stomper (Third) and 1 ride from a mod this game does not have. It has been kept as it was, and cannot be played "
+          "without them.");
+    missing[(250 - 1) >> 3] = 0;
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark) ==
+          "This park needs rides this game hasn't got: 2 Gold Edition rides, Aztec Bounce (PlayStation rides) and Romper "
+          "Stomper (Third). It has been kept as it was. Turn those rides on in the launcher, then play it again.");
     tpw::KnowContentMods({});
+    tpw::KnowRideNumberOwners({{false, 201, 208, "PlayStation rides", true},
+                               {true, 1187, 1187, "PlayStation rides", true},
+                               {true, 5000, 7999, "New Worlds", true},
+                               {false, 249, 249, "Luxury spas", false},
+                               {true, 1250, 1250, "Luxury spas", false}});
     std::memset(missing, 0, sizeof missing);
     need(205);
     need(206);
     CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOnlinePark) ==
-          "This park needs rides this game hasn't got: 2 rides made from a PlayStation disc. Turn those rides on in the "
+          "This park needs rides this game hasn't got: 2 rides from the mod PlayStation rides. Turn those rides on in the "
           "launcher to visit it.");
+    need(249);
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOnlinePark) ==
+          "This park needs rides this game hasn't got: 2 rides from the mod PlayStation rides and 1 ride from the mod Luxury "
+          "spas, which this game does not have. It cannot be visited without them.");
+    std::memset(missing, 0, sizeof missing);
+    need(230);
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kLoadedPark) ==
+          "This park needs rides this game hasn't got: 1 ride from a mod this game does not have. It cannot be loaded "
+          "without them.");
+    // The Large crowds mod's number is no ride's: the mod is named, alone or beside the rides.
+    std::memset(missing, 0, sizeof missing);
+    need(205);
+    need(206);
+    need(209);
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark) ==
+          "This park needs rides this game hasn't got: 2 rides from the mod PlayStation rides. It also needs the Large crowds "
+          "mod. It has been kept as it was. Turn those rides and that mod on in the launcher, then play it again.");
+    std::memset(missing, 0, sizeof missing);
+    need(209);
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark) ==
+          "This park has more in it than the game can hold without the Large crowds mod. It has been kept as it was. Turn "
+          "Large crowds on in the launcher, then play it again.");
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kLoadedPark) ==
+          "This park has more in it than the game can hold without the Large crowds mod. Turn Large crowds on in the launcher "
+          "to load it.");
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOnlinePark) ==
+          "This park has more in it than the game can hold without the Large crowds mod. Turn Large crowds on in the launcher "
+          "to visit it.");
     for (int number = 201; number <= 256; ++number) need(number);
     CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kLoadedPark).size() < 500);
     // A park whose ride records need a ride type no loaded ride carries: Theme Park Inc's by its number, with the Bonus
-    // Disk's rides as the likely ones; another by its number alone.
+    // Disk's rides as the likely ones; another by its number and the mod that has it.
     std::memset(missing, 0, sizeof missing);
     CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark, 6750) ==
-          "This park needs a Theme Park Inc ride this game hasn't got (ride number 6750), most likely one of the SimCoaster "
+          "This park needs a ride from the mod New Worlds that this game hasn't got (ride type 6750), most likely one of the "
+          "SimCoaster Bonus Disk's: Depth Charge or Wilbur's Wind Rush. It has been kept as it was. Turn that mod on or add "
+          "the Bonus Disk in the launcher, then play it again.");
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kLoadedPark, 1187) ==
+          "This park needs a ride from the mod PlayStation rides that this game hasn't got (ride type 1187). Turn that mod on "
+          "in the launcher to load it.");
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark, 1250) ==
+          "This park needs a ride from the mod Luxury spas, which this game does not have (ride type 1250). It has been kept "
+          "as it was, and cannot be played without it.");
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kLoadedPark, 4999) ==
+          "This park needs a ride this game hasn't got (ride type 4999), most likely from a mod this game does not have. It "
+          "cannot be loaded without it.");
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOnlinePark, 8123) ==
+          "This park needs a ride from a mod this game does not have (ride type 8123). It cannot be visited without it.");
+    tpw::KnowRideNumberOwners({});
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark, 6750) ==
+          "This park needs a Theme Park Inc ride this game hasn't got (ride type 6750), most likely one of the SimCoaster "
           "Bonus Disk's: Depth Charge or Wilbur's Wind Rush. It has been kept as it was. Add the Bonus Disk in the "
           "launcher, then play it again.");
-    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kLoadedPark, 4999) ==
-          "This park needs a ride this game hasn't got (ride number 4999). Turn on or import the rides it was built with "
-          "in the launcher to load it.");
     CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOnlinePark, 7999).size() < 500);
+    // A park whose list of things names one past the table (the port fix thinglist): whatever rides it lacks besides.
+    need(5);
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kOwnPark, 6750, true) ==
+          "This park's file is damaged, or the park has more in it than this game can hold. It has been kept as it was. If it "
+          "was played with the Large crowds mod, turn that on in the launcher, then play it again.");
+    CHECK(tpw::MissingRidesText(missing, tpw::MissingRidesPlace::kLoadedPark, 0, true) ==
+          "This park's file is damaged, or the park has more in it than this game can hold. It has been kept as it was. The "
+          "park you were in was closed without saving it. If it was played with the Large crowds mod, turn that on in the "
+          "launcher, then play it again.");
+
+#ifdef TPW_PORT_FIX
+    // A park whose own record names its mods (include/SavedMods.h): by what the player can do about each.
+    {
+        using savedmods::State;
+        using Place = tpw::MissingRidesPlace;
+        savedmods::Refused refused;
+        refused.mods = {{"ps1-rides", "PlayStation rides", State::kOff}};
+        CHECK(tpw::MissingModsText(refused, Place::kOwnPark) ==
+              "This park needs the mod PlayStation rides, which is off. It has been kept as it was. Turn it on in the "
+              "launcher, then play it again.");
+        CHECK(tpw::MissingModsText(refused, Place::kLoadedPark) ==
+              "This park needs the mod PlayStation rides, which is off. Turn it on in the launcher to load it.");
+        refused.goldRides = 1;
+        CHECK(tpw::MissingModsText(refused, Place::kOwnPark) ==
+              "This park needs the mod PlayStation rides, which is off. It also needs 1 Gold Edition ride this game hasn't "
+              "got. It has been kept as it was. Turn them on in the launcher, then play it again.");
+        refused.goldRides = 0;
+        refused.mods.push_back({"tpi-worlds", "New Worlds", State::kOff});
+        CHECK(tpw::MissingModsText(refused, Place::kLoadedPark) ==
+              "This park needs the mods PlayStation rides and New Worlds, which are off. Turn them on in the launcher to load "
+              "it.");
+        refused.mods[1].state = State::kNoFiles;
+        CHECK(tpw::MissingModsText(refused, Place::kLoadedPark) ==
+              "This park needs the mod PlayStation rides, which is off, and the mod New Worlds, whose files have not been "
+              "added. Add the missing files in the launcher and turn them on to load it.");
+        refused.mods = {{"", "Luxury spas", State::kNotHere}};
+        CHECK(tpw::MissingModsText(refused, Place::kOwnPark) ==
+              "This park needs the mod Luxury spas, which this game does not have. It has been kept as it was, and cannot be "
+              "played without it.");
+        refused.others = true;
+        CHECK(tpw::MissingModsText(refused, Place::kLoadedPark) ==
+              "This park needs the mod Luxury spas, which this game does not have. It also needs rides this game hasn't got. "
+              "It cannot be loaded without them.");
+        refused.others = false;
+        refused.mods.assign(6, {"", "A", State::kNotHere});
+        CHECK(tpw::MissingModsText(refused, Place::kLoadedPark) ==
+              "This park needs the mods A, A, A, A and 2 more, which this game does not have. It cannot be loaded without "
+              "them.");
+        refused.mods.assign(4, {"", std::string(300, 'x'), State::kNotHere});
+        CHECK(tpw::MissingModsText(refused, Place::kLoadedPark).size() <= 500);
+    }
+#endif
 
     CHECK(tpw::UseContentRides({}) == 0);
     CHECK(tpw::ContentRides().empty());
@@ -4558,54 +4669,6 @@ static void TestSound(const fs::path& scratch) {
     }
 }
 
-#if defined(__linux__) && defined(__x86_64__)
-// The Mac's answers to the divisions the x86 traps (platform/host_linux.cpp), with the divisor in a register and in memory.
-static void TestLinuxDivision() {
-    tpw::host_linux::DivideLikeTheMac();
-    // Each result goes through a volatile: the compiler may otherwise answer a comparison without dividing (an unsigned
-    // a / b == 0 is a < b to it).
-    volatile int32_t zero = 0, value = 1234, minusOne = -1, smallest = INT32_MIN, result = 0;
-    result = value / zero;
-    CHECK(result == 0);
-    result = value % zero;
-    CHECK(result == 1234);
-    result = smallest / minusOne;
-    CHECK(result == INT32_MIN);
-    result = smallest % minusOne;
-    CHECK(result == 0);
-    volatile uint32_t uzero = 0, uvalue = 77u, uresult = 1;
-    uresult = uvalue / uzero;
-    CHECK(uresult == 0u);
-    uresult = uvalue % uzero;
-    CHECK(uresult == 77u);
-    volatile int64_t lzero = 0, lvalue = 5, lresult = 1;
-    lresult = lvalue / lzero;
-    CHECK(lresult == 0);
-    lresult = lvalue % lzero;
-    CHECK(lresult == 5);
-    volatile int64_t lsmallest = INT64_MIN, lminusOne = -1;
-    lresult = lsmallest / lminusOne;
-    CHECK(lresult == INT64_MIN);
-    lresult = lsmallest % lminusOne;
-    CHECK(lresult == 0);
-    // The divisor in memory (a ModRM memory operand, which the handler decodes to read it).
-    int32_t divisor = 0;
-    int32_t quotient = 99, remainder = 0;
-    __asm__ volatile("cltd\n\tidivl %2" : "+a"(quotient), "=&d"(remainder) : "m"(divisor) : "cc");
-    CHECK(quotient == 0);
-    CHECK(remainder == 99);
-    int32_t divisors[4] = {7, 0, 7, 7};
-    volatile int index = 1;
-    quotient = -50;
-    __asm__ volatile("cltd\n\tidivl %2" : "+a"(quotient), "=&d"(remainder) : "m"(divisors[index]) : "cc");
-    CHECK(quotient == 0);
-    CHECK(remainder == -50);
-    // A division that does not trap is untouched.
-    CHECK(value / 7 == 176);
-    CHECK(value % 7 == 2);
-}
-#endif
-
 // The launcher's bar after Play (handoff.h): bytes read against the total, no number without a total, at most 99%
 // until the game's window is shown, full once it is.
 static void TestStartupFraction() {
@@ -4762,9 +4825,6 @@ int main(int argc, char** argv) {
     TestSound(scratch);
     TestStartupFraction();
     TestMachineClock();
-#if defined(__linux__) && defined(__x86_64__)
-    TestLinuxDivision();
-#endif
     std::error_code ec;
     fs::remove_all(scratch, ec);
     std::printf("platform tests: %d checks passed\n", gChecks);

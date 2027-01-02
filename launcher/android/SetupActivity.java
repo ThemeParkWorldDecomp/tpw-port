@@ -100,6 +100,8 @@ public final class SetupActivity extends Activity {
     private LinearLayout body, header, quickActions, panels, gamePanel, dataPanel;
     private ProgressBar progress;
     private boolean busy;
+    private boolean dataRead;            // the native library is loaded and the data folder was read
+    private AlertDialog heldPark;        // the box about the last park the game did not open for a mod
     private boolean checkingUpdates;
     private Runnable pendingDocument;
     private String[] editions = {}, europeanLanguages = {}, americanLanguages = {};
@@ -112,6 +114,7 @@ public final class SetupActivity extends Activity {
     private static native String[] nativeTranslationLanguages();
     private static native boolean nativeNameTranslation(String dataFolder, String id, String language);
     private static native String[] nativeOptions(String dataFolder, boolean mods, String changedKey, boolean enabled);
+    private static native String[] nativeHeldPark(String dataFolder, int operation);
     private static native String[] nativeChoiceOptions(String dataFolder, boolean camera, String changedKey, int selection,
                                                        int maxFrameRate);
     private static native String[] nativeOnlineServer(String dataFolder, String host, String discovered);
@@ -407,7 +410,7 @@ public final class SetupActivity extends Activity {
                 else update.setVisibility(View.GONE);
             });
         }
-        for (int i = 0; i + 5 < rows.length; i += 6) {
+        for (int i = 0; i + 7 < rows.length; i += 8) {
             final String key = rows[i];
             LinearLayout option = column();
             option.setBackground(gradient(0xFF234842, 0xFF1B3838, 0xFF496D65, 12, 1));
@@ -416,17 +419,35 @@ public final class SetupActivity extends Activity {
             toggle.setText(showMods ? rows[i + 1] : settingLabel(key));
             toggle.setChecked(rows[i + 2].equals("1"));
             toggle.setEnabled(rows[i + 3].equals("1"));
-            toggle.setOnClickListener(view -> {
+            Runnable save = () -> {
                 if (nativeOptions(root, showMods, key, toggle.isChecked()) != null) return;
                 toggle.setChecked(!toggle.isChecked());
                 android.widget.Toast.makeText(this, R.string.option_save_failed, android.widget.Toast.LENGTH_SHORT).show();
+            };
+            final String name = rows[i + 1], saves = rows[i + 7];
+            toggle.setOnClickListener(view -> {
+                int question = modQuestion(saves, toggle.isChecked());
+                if (question == 0) {
+                    save.run();
+                    return;
+                }
+                // Asked before it is kept: the switch goes back unless the answer is yes.
+                boolean on = toggle.isChecked();
+                toggle.setChecked(!on);
+                new AlertDialog.Builder(this).setMessage(getString(question, name))
+                    .setPositiveButton(on ? R.string.mod_turn_on : R.string.mod_turn_off, (asked, which) -> {
+                        toggle.setChecked(on);
+                        save.run();
+                    }).setNegativeButton(R.string.cancel, null).show();
             });
             addRow(option, toggle, 0);
+            if (!rows[i + 6].isEmpty())   // who made the mod, locked or not
+                addRow(option, label(getString(R.string.mod_author, rows[i + 6]), 14, MUTED), 0);
+            if (!saves.isEmpty())   // what it does to saved parks
+                addRow(option, label(getString(modSavesText(saves)), 14, MUTED), 0);
             if (!rows[i + 4].isEmpty()) {
                 String note = rows[i + 4];
-                int requiredDisc = note.equals("ps1") ? R.string.mod_need_ps1 :
-                    note.equals("ps2") ? R.string.mod_need_ps2 : R.string.mod_need_tpi;
-                String detail = toggle.isEnabled() ? note : getString(requiredDisc);
+                String detail = toggle.isEnabled() ? note : getString(modRequiredDisc(note));
                 TextView description = label(detail, 14, MUTED);
                 description.setPadding(0, 0, 0, dp(9));
                 addRow(option, description, 0);
@@ -443,6 +464,64 @@ public final class SetupActivity extends Activity {
             addRow(fields, option, 8);
         }
         dialog.show();
+    }
+
+    private static int modRequiredDisc(String content) {
+        return content.equals("ps1") ? R.string.mod_need_ps1 :
+            content.equals("ps2") ? R.string.mod_need_ps2 : R.string.mod_need_tpi;
+    }
+
+    // The last park the game did not open for a mod that was off or is not in this copy: the mods it needs, each with the
+    // question the Mods list asks for it, and one button that turns them on; or what stands in the way. Any answer ends it.
+    private void offerHeldPark() {
+        if (!dataRead || busy || heldPark != null && heldPark.isShowing()) return;
+        String root = getFilesDir().getAbsolutePath();
+        String[] rows = nativeHeldPark(root, 0);
+        if (rows == null || rows.length < 6) return;
+        boolean turnOn = rows[0].equals("on");
+        StringBuilder text = new StringBuilder(getString(R.string.held_park_kept));
+        for (int i = 3; i + 2 < rows.length; i += 3) {
+            String name = rows[i + 1];
+            text.append("\n\n");
+            if (rows[i].equals("absent")) {
+                text.append(getString(R.string.held_park_absent, name));
+            } else if (rows[i].equals("blocked")) {
+                text.append(getString(R.string.held_park_blocked, name, getString(modRequiredDisc(rows[i + 2]))));
+            } else {
+                int question = modQuestion(rows[i + 2], true);
+                text.append(getString(!turnOn ? R.string.held_park_off : question == 0 ? R.string.held_park_ask : question, name));
+            }
+        }
+        if (!rows[1].equals("0")) text.append("\n\n").append(getString(R.string.held_park_gold, rows[1]));
+        if (rows[2].equals("1")) text.append("\n\n").append(getString(R.string.held_park_others));
+        AlertDialog.Builder box = new AlertDialog.Builder(this)
+            .setTitle(!turnOn ? R.string.held_park_cannot : rows.length == 6 ? R.string.held_park_one : R.string.held_park_more)
+            .setMessage(text).setNegativeButton(turnOn ? R.string.mod_keep_off : R.string.close, (asked, which) -> nativeHeldPark(root, 2))
+            .setOnCancelListener(asked -> nativeHeldPark(root, 2));
+        if (turnOn) {
+            box.setPositiveButton(R.string.mod_turn_on, (asked, which) -> {
+                if (nativeHeldPark(root, 1) != null) return;
+                android.widget.Toast.makeText(this, R.string.option_save_failed, android.widget.Toast.LENGTH_SHORT).show();
+            });
+        }
+        heldPark = box.show();
+    }
+
+    // The text for a mod's save level (mod.json's "saves").
+    private static int modSavesText(String saves) {
+        switch (saves) {
+            case "none": return R.string.mod_saves_none;
+            case "values": return R.string.mod_saves_values;
+            case "needs-mod": return R.string.mod_saves_needs_mod;
+            default: return R.string.mod_saves_permanent;
+        }
+    }
+
+    // The question before a mod is switched, 0 for none: on for a mod that parks will need or that changes them for good, off
+    // for a mod that parks need.
+    private static int modQuestion(String saves, boolean on) {
+        if (saves.equals("needs-mod")) return on ? R.string.mod_ask_on_needs_mod : R.string.mod_ask_off_needs_mod;
+        return saves.equals("permanent") && on ? R.string.mod_ask_on_permanent : 0;
     }
 
     private Switch optionSwitch() {
@@ -481,7 +560,7 @@ public final class SetupActivity extends Activity {
                     if (host != null && getPreferences(MODE_PRIVATE).getBoolean(AUTO_UPDATES, true))
                         getPreferences(MODE_PRIVATE).edit().putString(DISCOVERED_SERVER, host).apply();
                 } catch (LinkageError error) {
-                    Log.w("TPWLauncher", "Could not read online server pointer", error);
+                    Log.w("TPWLauncher", "Could not read online server pointer: " + AndroidFiles.where(error));
                 }
             }
             AndroidUpdates.Release found = AndroidUpdates.newest(installedVersion, Build.SUPPORTED_ABIS);
@@ -944,7 +1023,7 @@ public final class SetupActivity extends Activity {
                 }
                 result = nativeImport(getFilesDir().getAbsolutePath(), paths.toArray(new String[0]), READ_DATA, "");
             } catch (IOException | RuntimeException | LinkageError error) {
-                android.util.Log.e("TPWImport", "Import failed", error);
+                android.util.Log.e("TPWImport", "Import failed: " + AndroidFiles.where(error));
                 result = null;
             } finally {
                 deleteStage(stage);
@@ -957,6 +1036,8 @@ public final class SetupActivity extends Activity {
                 if (ps1) rememberModSources("ps1", sources, tree);
                 if (tpi) rememberModSources("tpi", sources, tree);
                 showResult(outcome, !sources.isEmpty());
+                dataRead = dataRead || outcome != null;
+                if (sources.isEmpty()) offerHeldPark();
                 if (!refresh.isEmpty()) {
                     boolean converted = refresh.equals("ps1") ? ps1 : tpi;
                     status.setText(converted ? R.string.mod_refresh_done : R.string.mod_refresh_failed);
@@ -1009,9 +1090,9 @@ public final class SetupActivity extends Activity {
         try (Stream<Path> paths = Files.walk(stage)) {
             paths.sorted(Comparator.reverseOrder()).forEach(path -> {
                 try { Files.deleteIfExists(path); }
-                catch (IOException error) { android.util.Log.w("TPWImport", "Staging cleanup failed", error); }
+                catch (IOException error) { android.util.Log.w("TPWImport", "Staging cleanup failed: " + AndroidFiles.where(error)); }
             });
-        } catch (IOException error) { android.util.Log.w("TPWImport", "Staging cleanup failed", error); }
+        } catch (IOException error) { android.util.Log.w("TPWImport", "Staging cleanup failed: " + AndroidFiles.where(error)); }
     }
 
     private void setBusy(boolean running) {
@@ -1249,14 +1330,14 @@ public final class SetupActivity extends Activity {
                             Files.deleteIfExists(getFilesDir().toPath().resolve("packs").resolve(name));
                             status.setText(R.string.asset_pack_removed);
                         } catch (IOException error) {
-                            Log.e("TPWFiles", "Could not remove asset pack", error);
+                            Log.e("TPWFiles", "Could not remove asset pack: " + AndroidFiles.where(error));
                             status.setText(R.string.file_operation_failed);
                         }
                     }).show();
             });
             dialog.show();
         } catch (IOException error) {
-            Log.e("TPWFiles", "Could not list asset packs", error);
+            Log.e("TPWFiles", "Could not list asset packs: " + AndroidFiles.where(error));
             status.setText(R.string.file_operation_failed);
         }
     }
@@ -1327,7 +1408,7 @@ public final class SetupActivity extends Activity {
                     message = R.string.saves_exported;
                 }
             } catch (IOException | RuntimeException error) {
-                Log.e("TPWFiles", "File operation failed", error);
+                Log.e("TPWFiles", "File operation failed: " + AndroidFiles.where(error));
                 if (request == PICK_PACK) message = R.string.asset_pack_failed;
                 else if (request == PICK_SAVES_US || request == PICK_SAVES_EUR) message = R.string.saves_import_failed;
             } finally {
@@ -1370,7 +1451,7 @@ public final class SetupActivity extends Activity {
                 stage = Files.createTempDirectory(getCacheDir().toPath(), "log-");
                 preview = AndroidFiles.previewLog(this, stage);
             } catch (IOException | RuntimeException error) {
-                Log.e("TPWFiles", "Could not read log", error);
+                Log.e("TPWFiles", "Could not read log: " + AndroidFiles.where(error));
             } finally {
                 deleteStage(stage);
             }
@@ -1510,6 +1591,12 @@ public final class SetupActivity extends Activity {
     private static boolean contains(String[] options, String item) {
         for (String option : options) if (option.equals(item)) return true;
         return false;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        offerHeldPark();   // back from the game
     }
 
     @Override

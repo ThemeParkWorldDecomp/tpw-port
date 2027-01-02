@@ -23,6 +23,8 @@
 #include "Wavelet.h"
 // TPW_PORT_FIX spritefringe PortSpriteFringe | Mac: no such header | Port: include/PortSpriteFringe.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "PortSpriteFringe.h"
+// TPW_PORT_FIX mods large_crowds | Mac: no such header | Port: include/LargeCrowdSprites.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "LargeCrowdSprites.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -141,7 +143,10 @@ CSpriteManager::~CSpriteManager() { Close(); }
 // AddList), and RenderSprites sorts them by texture and blending into a tree of kinds
 // (gSpriteGroups) and draws one primitive per kind.
 
-SSpriteGroup gSpriteGroups[0x800];
+// TPW_PORT_FIX mods gSpriteGroups | Mac: 0x800 kinds | Port: one for each sprite a picture can have with the large table of things | Why: tpw-mods large-crowds, include/LargeCrowdSprites.h
+static_assert(CSpriteManager::kSpriteRoom == tpw::kSpriteStorage && CSpriteManager::kMaxSprites == tpw::kOriginalSprites,
+              "the sprite manager's tables hold what SpriteLimit allows");
+SSpriteGroup gSpriteGroups[tpw::kSpriteStorage];
 SSpriteGameData* gHotSprite = nullptr;
 
 namespace {
@@ -208,13 +213,15 @@ int32_t CSpriteManager::Render() {
 }
 
 int32_t CSpriteManager::AddSprite(SSpriteGameData* sprite) {
-    if (mF2404 >= kMaxSprites) return 0;
+    // TPW_PORT_FIX mods CSpriteManager::AddSprite | Mac: a picture holds 0x800 sprites | Port: TPW_MOD_HOOK large_crowds (gModLargeCrowds, include/LargeCrowdSprites.h): one for each thing of the large table | Why: tpw-mods large-crowds: 10,000 visitors in view
+    if (mF2404 >= tpw::SpriteLimit()) return 0;
     mSprites[mF2404++] = sprite;
     return 1;
 }
 
 int32_t CSpriteManager::AddPartialSprite(SSpriteGameData* sprite) {
-    if (mF2408 >= kMaxSprites) return 0;
+    // TPW_PORT_FIX mods CSpriteManager::AddPartialSprite | Mac: a picture holds 0x800 of these too | Port: as AddSprite | Why: tpw-mods large-crowds
+    if (mF2408 >= tpw::SpriteLimit()) return 0;
     mPartialSprites[mF2408++] = sprite;
     return 1;
 }
@@ -268,7 +275,10 @@ int32_t CSpriteManager::RenderSprites() {
     // Sort the sprites, last added first, into a tree of kinds: texture page, then blending
     // key. Inside a kind the one with the largest depth comes first.
     const int32_t count = mF2404;
-    std::memset(gSpriteGroups, 0xff, sizeof gSpriteGroups);
+    // TPW_PORT_FIX mods CSpriteManager::RenderSprites | Mac: every kind is cleared, and each sprite finds its place in its kind by walking the ones before it | Port: with the large table of things the kinds this picture can need are cleared and each kind is sorted once, the same order (include/LargeCrowdSprites.h); without it the original's 0x800 and its walk | Why: tpw-mods large-crowds: the walk is the square of the number of people in view
+    const bool largeCrowd = tpw::LargeThingTable();
+    std::memset(gSpriteGroups, 0xff,
+                static_cast<size_t>(largeCrowd ? std::min(count + 1, tpw::kSpriteStorage) : tpw::kOriginalSprites) * sizeof(SSpriteGroup));
     SSpriteGroup* const root = gSpriteGroups;
     SSpriteGroup* end = root;
     // Quirk: the original's blending key is a local that is only set for a sprite with
@@ -308,6 +318,10 @@ int32_t CSpriteManager::RenderSprites() {
                 placed = true;
                 group->mPage = page;
                 group->mBlend = blend;
+            } else if (largeCrowd && groupPage == page && group->mBlend == blend) {
+                sprite->mNext = group->mFirst;   // sorted below
+                group->mFirst = sprite;
+                placed = true;
             } else if (groupPage == page && group->mBlend == blend) {
                 SSpriteGameData* head = group->mFirst;
                 SSpriteGameData* before = nullptr;
@@ -338,6 +352,11 @@ int32_t CSpriteManager::RenderSprites() {
                 group = group->mAbove;
             }
         }
+    }
+
+    if (largeCrowd) {
+        static std::vector<SSpriteGameData*> work;
+        for (SSpriteGroup* group = root; group < end; ++group) tpw::SortByDepth(*group, work);
     }
 
     // Draw one primitive per kind, in the order the kinds were made.

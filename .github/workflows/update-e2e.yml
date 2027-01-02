@@ -1,0 +1,176 @@
+# "Update and Relaunch", end to end, on every kind of runner: the real launcher, installed by the real install script, is
+# pressed, closes, and must come back as the new version (.github/installer-ci/update_e2e.py says what stands in for the
+# internet and the compiler, and lists the cases). Started by hand, or by a push to a ci/update-e2e* branch.
+#
+# `build` makes each runner kind's launchers once (four versions of this checkout, with the update test settings compiled
+# in, which no release has) and adds the newest releases' own, which must be able to update to this checkout. `press` runs
+# the cases, spread over a few jobs, `runs` times each. Each job ends with "NAME: N of N green" per case.
+name: update-e2e
+
+on:
+  push:
+    branches: ['ci/update-e2e*']
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'How many times each case runs'
+        default: '1'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RUNS: ${{ inputs.runs || '1' }}
+  OLD_RELEASES: '0.8.0 0.7.0 0.6.6'
+  PYTHONUNBUFFERED: '1'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, package: macos-arm64.tar.gz }
+          - { os: macos-15-intel, package: macos-x64.tar.gz }
+          - { os: ubuntu-24.04, package: x86_64.AppImage }
+          - { os: windows-2022, package: windows-x64.zip }
+          - { os: windows-2025, package: windows-x64.zip }
+          - { os: windows-11-arm, package: windows-x64.zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The build's packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sh .github/apt-get.sh update
+          sh .github/apt-get.sh install -y --no-install-recommends build-essential cmake ninja-build python3 git \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev glslang-tools
+      - name: The launchers of this checkout
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" .github/installer-ci/update_e2e.py build --store store
+      - name: The launchers of the newest releases, checked against their SHA256SUMS.txt
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          fetch() { curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o "$1" "$2"; }
+          for version in $OLD_RELEASES; do
+            url=https://github.com/ThemeParkWorldDecomp/tpw-port/releases/download/v$version
+            name=STP-TPW-Launcher-$version-$PACKAGE
+            mkdir -p "old/$version" "store/$version"
+            (
+              cd "old/$version"
+              for file in "$name" install.sh install.ps1 SHA256SUMS.txt; do fetch "$file" "$url/$file"; done
+              for file in "$name" install.sh install.ps1; do
+                want=$(tr -d '\r' <SHA256SUMS.txt | awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }')
+                have=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | cut -d' ' -f1)
+                [ -n "$want" ] && [ "$want" = "$have" ] || { echo "::error::$file of $version is not the released file"; exit 1; }
+              done
+              case "$name" in
+                (*.tar.gz) tar xzf "$name" ;;
+                (*.zip) python -m zipfile -e "$name" . ;;   # a Windows runner has no unzip
+                (*.AppImage) chmod +x "$name"; "./$name" --appimage-extract >/dev/null ;;
+              esac
+            )
+            program=$(find "old/$version" -type f \( -name tpw_launcher -o -name tpw_launcher.exe \))
+            [ -f "$program" ] || { echo "::error::no launcher in $name: $program"; exit 1; }
+            cp "$program" "old/$version/install.sh" "old/$version/install.ps1" "store/$version/"
+            "store/$version/$(basename "$program")" --version
+          done
+      - run: tar cf store.tar store
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-${{ matrix.os }}
+          path: store.tar
+          retention-days: 3
+
+  press:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04, windows-2022, windows-2025, windows-11-arm]
+        part: ['1/4', '2/4', '3/4', '4/4']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: store-${{ matrix.os }}
+      - run: tar xf store.tar
+      - name: A screen, and what counts its windows (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sh .github/apt-get.sh update
+          sh .github/apt-get.sh install -y --no-install-recommends xvfb x11-utils xauth desktop-file-utils \
+            mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri
+      - name: A small disk of its own, for the cases that fill one (Mac and Linux)
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            hdiutil create -size 1400m -fs APFS -volname tpw-e2e "$RUNNER_TEMP/e2e.dmg"
+            hdiutil attach "$RUNNER_TEMP/e2e.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/disk"
+          else
+            mkdir "$RUNNER_TEMP/disk"
+            sudo mount -t tmpfs -o "size=1400m,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$RUNNER_TEMP/disk"
+          fi
+          echo "DISK=$RUNNER_TEMP/disk" >>"$GITHUB_ENV"
+      - name: A small disk of its own, for the cases that fill one (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vhd = Join-Path $env:RUNNER_TEMP 'e2e.vhdx'
+          @("create vdisk file=`"$vhd`" maximum=5700 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs quick label=tpw-e2e', 'assign letter=V') |
+            Set-Content -Encoding ascii "$env:RUNNER_TEMP\disk.txt"
+          diskpart /s "$env:RUNNER_TEMP\disk.txt"
+          if ($LASTEXITCODE -or -not (Test-Path 'V:\')) { throw 'no disk V:' }
+          'DISK=V:\' | Add-Content $env:GITHUB_ENV
+      # Nothing may reach the real GitHub from here on: a case that tries gets no answer, and fails.
+      - name: The real GitHub is out of reach (Mac and Linux)
+        if: runner.os != 'Windows'
+        run: |
+          for host in github.com www.github.com codeload.github.com raw.githubusercontent.com \
+              objects.githubusercontent.com release-assets.githubusercontent.com; do
+            echo "127.0.0.1 $host" | sudo tee -a /etc/hosts >/dev/null
+          done
+          [ "$RUNNER_OS" != macOS ] || { sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true; }
+          if curl -s -o /dev/null --max-time 10 https://github.com/; then echo "::error::github.com still answers"; exit 1; fi
+      - name: The real GitHub is out of reach (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          'github.com', 'www.github.com', 'codeload.github.com', 'raw.githubusercontent.com', 'objects.githubusercontent.com',
+            'release-assets.githubusercontent.com' | ForEach-Object { "127.0.0.1 $_" } |
+            Add-Content -Encoding ascii "$env:SystemRoot\System32\drivers\etc\hosts"
+          ipconfig /flushdns | Out-Null
+          curl.exe -s -o NUL --max-time 10 https://github.com/
+          if ($LASTEXITCODE -eq 0) { throw 'github.com still answers' }
+          exit 0
+      - name: The cases
+        if: runner.os != 'Windows'
+        run: |
+          set -- python3 .github/installer-ci/update_e2e.py --store store --work "$RUNNER_TEMP/e2e" --disk "$DISK" \
+            --part '${{ matrix.part }}' --runs "$RUNS" --no-skip
+          if [ "$RUNNER_OS" = Linux ]; then set -- xvfb-run -a -s '-screen 0 1280x800x24' "$@"; fi
+          "$@"
+      - name: The cases (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python .github\installer-ci\update_e2e.py --store store --work "$env:RUNNER_TEMP\e2e" --disk $env:DISK `
+            --part '${{ matrix.part }}' --runs $env:RUNS --no-skip
+          exit $LASTEXITCODE

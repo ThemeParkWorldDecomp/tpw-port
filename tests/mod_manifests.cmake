@@ -1,0 +1,170 @@
+# mod_manifests.cmake: what platform/mods.cmake makes of a mod's mod.json and of the mods' number list, on made-up mods
+# folders. Each case configures a project of nothing but platform/mods.cmake (no compiler), and must stop with the message it
+# names, or go through with the catalog line it names. Run by ctest ("mod_manifests"):
+#   cmake -DMODS_CMAKE=<platform/mods.cmake> -DSCRATCH=<folder> -P mod_manifests.cmake
+cmake_minimum_required(VERSION 3.20)
+foreach(name MODS_CMAKE SCRATCH)
+  if(NOT ${name})
+    message(FATAL_ERROR "give -D${name}=")
+  endif()
+endforeach()
+file(REMOVE_RECURSE ${SCRATCH})
+file(MAKE_DIRECTORY ${SCRATCH})
+get_filename_component(platform ${MODS_CMAKE} DIRECTORY)
+file(WRITE ${SCRATCH}/project/CMakeLists.txt "cmake_minimum_required(VERSION 3.20)
+project(mod_manifests LANGUAGES NONE)
+add_custom_target(tpw_platform)
+include(${MODS_CMAKE})
+")
+
+# The number list's rows every case has, but for the ones it brings itself: `red` owns 201 and 8000 to 8009.
+set(GOOD_NUMBERS "| ride | 201 | red | a ride |
+| ride | 202 to 254 | free | |
+| ride | 255 | blue-one (reserved: Blue one) | a ride |
+| ride | 256 | closed | |
+| type | 1000 to 4999 | original | |
+| type | 1187 | red | in a gap |
+| type | 8000 to 8009 | red | |
+")
+set(failures 0)
+set(count 0)
+
+# One mod's mod.json: the members every one has and `rest`, its own.
+function(manifest folder rest)
+  file(WRITE ${mods}/${folder}/mod.json "{\"id\": \"${folder}\", \"name\": \"The ${folder}\", \"version\": \"1.0.0\", \"author\": \"A\",
+\"license\": \"L\", \"text\": \"T.\", \"editions\": [\"US\"], \"conflicts\": [], ${rest}}\n")
+  file(APPEND ${mods}/mods.cmake "tpw_add_mod(${folder} SOURCES ${folder}.cpp)\n")
+  file(WRITE ${mods}/${folder}/${folder}.cpp "")
+endfunction()
+
+# A new case: an empty mods folder with the number list `rows` ("" for none).
+macro(case title rows)
+  math(EXPR count "${count} + 1")
+  set(title "${title}")
+  set(mods ${SCRATCH}/mods${count})
+  file(WRITE ${mods}/mods.cmake "")
+  if(NOT "${rows}" STREQUAL "")
+    file(WRITE ${mods}/NUMBERS.md "| Kind | Numbers | Owner | What |\n|---|---|---|---|\n${rows}")
+  endif()
+endmacro()
+
+# Configures the case. `want` STOPS: the build stops and says `text`. `want` GOES: it goes through and the catalog holds `text`.
+macro(expect want text)
+  execute_process(COMMAND ${CMAKE_COMMAND} -S ${SCRATCH}/project -B ${SCRATCH}/build${count} -DTPW_MODS_DIR=${mods}
+                  RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE out)
+  string(REGEX REPLACE "[ \n]+" " " out "${out}")   # cmake wraps a message's lines
+  set(right FALSE)
+  if("${want}" STREQUAL "STOPS")
+    string(FIND "${out}" "${text}" at)
+    if(NOT result EQUAL 0 AND NOT at EQUAL -1)
+      set(right TRUE)
+    endif()
+  elseif(result EQUAL 0)
+    file(READ ${SCRATCH}/build${count}/mods_catalog.cpp out)
+    string(FIND "${out}" "${text}" at)
+    if(NOT at EQUAL -1)
+      set(right TRUE)
+    endif()
+  endif()
+  if(right)
+    message(STATUS "ok: ${title}")
+  else()
+    math(EXPR failures "${failures} + 1")
+    message(STATUS "FAILED: ${title}: not \"${want} ${text}\" (exit ${result}):\n${out}")
+  endif()
+endmacro()
+
+# The four levels.
+foreach(level none:kNone values:kValues permanent:kPermanent)
+  string(REPLACE ":" ";" level ${level})
+  list(GET level 0 word)
+  list(GET level 1 value)
+  case("level ${word}" "")
+  manifest(green "\"saves\": \"${word}\", \"hooks\": []")
+  expect(GOES "SaveLevel::${value}")
+endforeach()
+case("level needs-mod, with its numbers" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+expect(GOES "SaveLevel::kNeedsMod")
+
+# An older mod.json's "changes_saves".
+case("changes_saves false is none" "")
+manifest(green "\"changes_saves\": false, \"hooks\": []")
+expect(GOES "SaveLevel::kNone")
+case("changes_saves true is values" "")
+manifest(green "\"changes_saves\": true, \"hooks\": []")
+expect(GOES "SaveLevel::kValues")
+case("changes_saves true of a mod with rides is needs-mod" "${GOOD_NUMBERS}")
+manifest(red "\"changes_saves\": true, \"hooks\": [], \"content\": \"reds\"")
+expect(GOES "SaveLevel::kNeedsMod")
+case("both, agreeing" "")
+manifest(green "\"changes_saves\": true, \"saves\": \"permanent\", \"hooks\": []")
+expect(GOES "SaveLevel::kPermanent")
+case("both, against each other" "")
+manifest(green "\"changes_saves\": false, \"saves\": \"values\", \"hooks\": []")
+expect(STOPS "keep only \"saves\"")
+
+# A level that is missing, unknown, or not what the mod holds.
+case("no level" "")
+manifest(green "\"hooks\": []")
+expect(STOPS "no \"saves\". Say what the mod does to saved parks")
+case("a level the port does not know" "")
+manifest(green "\"saves\": \"some\", \"hooks\": []")
+expect(STOPS "\"saves\" is some, not \"none\"")
+case("none with a hook that changes saved parks" "")
+manifest(green "\"saves\": \"none\", \"hooks\": [\"strike_gate\"]")
+expect(STOPS "but the hook strike_gate changes what a saved park holds")
+case("values with rides" "")
+manifest(green "\"saves\": \"values\", \"hooks\": [], \"content\": \"greens\"")
+expect(STOPS "\"content\" is rides, which a park keeps")
+case("values with numbers of its own" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"values\", \"hooks\": []")
+expect(STOPS "NUMBERS.md gives the mod numbers that parks keep")
+case("needs-mod without a number" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+manifest(green "\"saves\": \"needs-mod\", \"hooks\": []")
+expect(STOPS "claim the mod's there")
+
+# The number list.
+case("two owners of one ride number" "| ride | 201 to 210 | red | |\n| ride | 210 to 256 | blue-one (reserved: Blue one) | |\n")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+expect(STOPS "overlap: a number has one owner")
+case("two owners of one type number" "${GOOD_NUMBERS}| type | 8005 | blue-one (reserved: Blue one) | |\n")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+expect(STOPS "overlap: a number has one owner")
+case("a ride number in no row" "| ride | 201 to 255 | free | |\n")
+expect(STOPS "hold 55 of the 56 ride numbers")
+case("a ride number that is the original's" "| ride | 200 to 256 | free | |\n")
+expect(STOPS "is outside 201 to 256")
+case("a kind of number the port does not know" "${GOOD_NUMBERS}| staff | 9 | free | |\n")
+expect(STOPS "is not a kind of number the port knows")
+case("an owner that is no mod of the folder" "${GOOD_NUMBERS}")
+manifest(green "\"saves\": \"none\", \"hooks\": []")
+expect(STOPS "belong to red, which mods.cmake does not add")
+case("a reserved owner that is a mod now" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+manifest(blue-one "\"saves\": \"needs-mod\", \"hooks\": []")
+expect(STOPS "blue-one is a mod of this repository now")
+case("a reserved owner keeps its name" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+expect(GOES "{NumberKind::kRide, 255, 255, \"blue-one\", \"Blue one\"}")
+
+# What a mod's own files write.
+case("a file with the mod's own numbers" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+file(WRITE ${mods}/red/rides/red.sam "Info.Id 8003\nInfo.DownloadedRideNumber 201\n")
+expect(GOES "{NumberKind::kRide, 201, 201, \"red\", \"\"}")
+case("a file with a ride number the mod has not claimed" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+file(WRITE ${mods}/red/rides/red.sam "Info.Id 8003\nInfo.DownloadedRideNumber 202\n")
+expect(STOPS "uses ride number 202")
+case("a file with a type number the mod has not claimed" "${GOOD_NUMBERS}")
+manifest(red "\"saves\": \"needs-mod\", \"hooks\": []")
+file(WRITE ${mods}/red/rides/red.sam "Info.Id\t8010\n")
+expect(STOPS "uses type number 8010")
+
+if(failures)
+  message(FATAL_ERROR "${failures} of ${count} cases FAILED")
+endif()
+message(STATUS "${count} cases ok")
+file(REMOVE_RECURSE ${SCRATCH})

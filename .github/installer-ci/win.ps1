@@ -14,7 +14,7 @@
 # `irm ... | iex` does (Invoke-Line), and as a file in a new Windows PowerShell, as the launcher's updater does
 # (Invoke-File). Stopping a run in the middle ends the whole process tree (taskkill /T), as the updater does.
 #
-# Cases: fresh legacy rerun updater dev tags refusals paths missing nogit buildfail interrupt interrupt_first tui winpath uninstall
+# Cases: fresh legacy rerun updater held dev tags refusals paths missing nogit buildfail interrupt interrupt_first tui winpath uninstall
 #   real     one real build, from a local tag of the CI checkout (needs TPW_CI_SOURCE: the checkout to take)
 #   public   the one-liner a player runs, against the newest real release (manual workflow only)
 #   shots    the same install, then pictures of the screen: PowerShell in front, themepark typed, the launcher's window
@@ -448,21 +448,24 @@ function Assert-Build([string]$dir, [string]$version, [string]$channel) {
 function Assert-Shortcut([string]$dir, [switch]$Icon) {
     $lnk = Join-Path $script:Programs 'STP-TPW Launcher.lnk'
     if (-not (Test-Path -LiteralPath $lnk -PathType Leaf)) { Bad "the Start menu shortcut $lnk is missing" }
-    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    # read as the shell reads it: WScript.Shell loses the letters that are not in Windows' own code page
+    $sc = (New-Object -ComObject Shell.Application).NameSpace([string]$script:Programs).ParseName('STP-TPW Launcher.lnk').GetLink
+    $shown = ''
+    $shown = "$($sc.GetIconLocation([ref]$shown))|$shown"   # the icon's number, and its file
     $exe = Join-Path $dir 'build\tpw_launcher.exe'
-    Expect-Eq "the shortcut's target" ([string]$sc.TargetPath) $exe
+    Expect-Eq "the shortcut's target" ([string]$sc.Path) $exe
     Expect-Eq "the shortcut's folder" ([string]$sc.WorkingDirectory) (Join-Path $dir 'build')
     Expect-Eq "the shortcut's description" ([string]$sc.Description) 'STP/TPW Launcher'
     $ico = Join-Path $dir 'icon.ico'
     if ($Icon) {
-        Expect-Eq "the shortcut's icon" ([string]$sc.IconLocation) "$ico,0"
+        Expect-Eq "the shortcut's icon" $shown "0|$ico"
         if (-not (Test-Path -LiteralPath $ico -PathType Leaf)) { Bad "the launcher wrote no $ico" }
         $bytes = [System.IO.File]::ReadAllBytes($ico)
         if ($bytes.Length -lt 22 -or $bytes[0] -ne 0 -or $bytes[1] -ne 0 -or $bytes[2] -ne 1 -or $bytes[3] -ne 0 -or $bytes[4] -lt 1) {
             Bad "$ico is not an icon file"
         }
     } else {
-        Expect-Eq "the shortcut's icon" ([string]$sc.IconLocation) "$exe,0"
+        Expect-Eq "the shortcut's icon" $shown "0|$exe"
         if (Test-Path -LiteralPath $ico) { Bad "the stand-in launcher wrote $ico" }
     }
     if (@(Get-ChildItem -LiteralPath $script:Programs -Force).Count -ne 1) { Bad "more than the shortcut is in $script:Programs" }
@@ -807,6 +810,111 @@ function Invoke-Case_rerun {
     Assert-Same 'the data folder' $dataBefore (Get-Snapshot $script:Data)
 }
 
+# A program that runs for SECONDS, as EXE (a copy of ping.exe): a launcher or a game that is open.
+function Start-StandIn([string]$exe, [int]$seconds) {
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\ping.exe') -Destination $exe -Force
+    $p = Start-Process -FilePath $exe -ArgumentList '-n', "$($seconds + 1)", '127.0.0.1' -NoNewWindow -PassThru `
+        -RedirectStandardOutput (Join-Path $script:C 'stand-in.txt')
+    $null = $p.Handle
+    return $p
+}
+
+# The games' programs the launcher's Play leaves in a build folder, and one that is not the launcher's.
+function Add-SeedGames([string]$folder) {
+    foreach ($name in @('Sim Theme Park.exe', 'Theme Park World.exe', 'Mine.exe')) {
+        Write-Text (Join-Path $folder $name) 'old'
+    }
+}
+
+function Assert-NoOldGames {
+    $prev = Join-Path $script:Dir 'build-prev'
+    foreach ($name in @('Sim Theme Park.exe', 'Theme Park World.exe')) {
+        if (Test-Path -LiteralPath (Join-Path $prev $name)) { Bad "build-prev still has $name, which a taskbar pin can open" }
+    }
+    foreach ($name in @('tpw_launcher.exe', 'Mine.exe')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $prev $name))) { Bad "$name is gone from build-prev" }
+    }
+}
+
+# The button of an old launcher run from build-prev, version 0.0.3 in build and nothing newer. Leaves 0.0.3 in build.
+function Test-OldCopy([string]$installer) {
+    $build = Join-Path $script:Dir 'build'
+    $prev = Join-Path $script:Dir 'build-prev'
+    $next = Join-Path $script:Dir 'build-next'
+    $line = "STP/TPW Launcher v0.0.3 args= cwd=$script:Dir"
+    # build is the newest: the stage builds nothing, and the switch waits for the old launcher, moves nothing and starts
+    # the launcher in build; the games' programs go from build-prev
+    $out = Invoke-File @('-Update', '-Stage', '-Dir', $script:Dir) $installer
+    Assert-Ok $out '0.0.3'
+    if (Test-Path -LiteralPath $next) { Bad 'a stage with nothing new left a build-next' }
+    Add-SeedGames $prev
+    $was = Get-LaunchCount $script:Dir $line
+    $old = Start-StandIn (Join-Path $prev 'tpw_launcher.exe') 3
+    $out = Invoke-File @('-SwapAndLaunch', '-WaitPid', "$($old.Id)", '-Dir', $script:Dir) $installer
+    Assert-Ok $out '0.0.3'
+    if (-not $old.HasExited) { Bad 'the switch did not wait for the old launcher' }
+    if (-not (Wait-LaunchCount $script:Dir $line $was)) { Bad 'the switch did not start the launcher in use' }
+    Assert-Build $script:Dir '0.0.3' 'stable'
+    Assert-Shortcut $script:Dir
+    Expect-Line @(Get-Content -LiteralPath (Join-Path $prev 'install-info.txt')) 'version=0.0.1'
+    Assert-NoOldGames
+    # a new build waiting: build-prev, where the old launcher ran, is deleted right after it has closed
+    Copy-Item -LiteralPath $build -Destination $next -Recurse
+    Add-SeedGames $build
+    $was = Get-LaunchCount $script:Dir $line
+    $old = Start-StandIn (Join-Path $prev 'tpw_launcher.exe') 3
+    $out = Invoke-File @('-SwapAndLaunch', '-WaitPid', "$($old.Id)", '-Dir', $script:Dir) $installer
+    Assert-Ok $out '0.0.3'
+    if (-not (Wait-LaunchCount $script:Dir $line $was)) { Bad 'the switch from the old launcher did not start the new one' }
+    Assert-Build $script:Dir '0.0.3' 'stable'
+    Expect-Line @(Get-Content -LiteralPath (Join-Path $prev 'install-info.txt')) 'version=0.0.3'
+    if (Test-Path -LiteralPath $next) { Bad 'the switch from the old launcher left a build-next' }
+    Assert-NoOldGames
+    # Windows still holds the old program for a moment (here one that runs for 4 seconds and is not waited for): the
+    # switch tries again instead of failing
+    Copy-Item -LiteralPath $build -Destination $next -Recurse
+    $old = Start-StandIn (Join-Path $prev 'tpw_launcher.exe') 4
+    $out = Invoke-File @('-SwapAndLaunch', '-NoLaunch', '-Dir', $script:Dir) $installer
+    Assert-Ok $out '0.0.3'
+    Assert-Build $script:Dir '0.0.3' 'stable'
+    if (Test-Path -LiteralPath $next) { Bad 'the switch that tried again left a build-next' }
+    # a second old launcher stays open: the switch fails, and the launcher in build is whole and opened
+    Copy-Item -LiteralPath $build -Destination $next -Recurse
+    $was = Get-LaunchCount $script:Dir $line
+    $old = Start-StandIn (Join-Path $prev 'tpw_launcher.exe') 120
+    try {
+        $out = Invoke-File @('-SwapAndLaunch', '-WaitPid', '99999999', '-Dir', $script:Dir) $installer
+    } finally {
+        Stop-Process -Id $old.Id -Force -ErrorAction SilentlyContinue
+        $null = $old.WaitForExit(10000)
+    }
+    Assert-Fail $out 'Close anything using it and try again'
+    if (-not (Wait-LaunchCount $script:Dir $line $was)) { Bad 'the switch that failed left the player with no launcher' }
+    Assert-Build $script:Dir '0.0.3' 'stable'
+    if (-not (Test-Path -LiteralPath $next)) { Bad 'the switch that failed lost the new build' }
+    # a program running from build: whether Windows lets the folder move or not, build has a whole launcher and it opens
+    $was = Get-LaunchCount $script:Dir $line
+    $game = Start-StandIn (Join-Path $build 'Sim Theme Park.exe') 120
+    try {
+        $out = Invoke-File @('-SwapAndLaunch', '-WaitPid', '99999999', '-Dir', $script:Dir) $installer
+        if ($game.HasExited) { Bad 'the switch ended a running game' }
+    } finally {
+        Stop-Process -Id $game.Id -Force -ErrorAction SilentlyContinue
+        $null = $game.WaitForExit(10000)
+    }
+    Write-Host "  a switch with a program running from build: $($out[-1])"
+    if ($script:RC -eq 0) { Assert-Ok $out '0.0.3' } else { Assert-Fail $out 'Close it and try again' }
+    if (-not (Wait-LaunchCount $script:Dir $line $was)) { Bad 'a switch with a program running from build left the player with no launcher' }
+    Assert-Build $script:Dir '0.0.3' 'stable'
+    # and the switch works once it has closed
+    if (Test-Path -LiteralPath $next) {
+        $out = Invoke-File @('-SwapAndLaunch', '-NoLaunch', '-Dir', $script:Dir) $installer
+        Assert-Ok $out '0.0.3'
+        Assert-Build $script:Dir '0.0.3' 'stable'
+    }
+    if (Test-Path -LiteralPath (Join-Path $script:Dir 'switch-failed.txt')) { Bad 'a switch that worked left the reason of the failed one' }
+}
+
 # The launcher's Update button: -Update -Stage, then -SwapAndLaunch -WaitPid, as install.ps1 in source\ runs them
 # (powershell.exe -File, from DIR).
 function Invoke-Case_updater {
@@ -824,6 +932,9 @@ function Invoke-Case_updater {
     $lnk = Join-Path $script:Programs 'STP-TPW Launcher.lnk'
     Assert-Shortcut $script:Dir
     $lnkBefore = (Get-Item -LiteralPath $lnk).LastWriteTimeUtc
+    $command = Join-Path $script:Dir 'bin\themepark.cmd'
+    $commandText = [System.IO.File]::ReadAllText($command)
+    $commandTime = (Get-Item -LiteralPath $command).LastWriteTimeUtc
     # nothing new: nothing staged
     $out = Invoke-File @('-Update', '-Stage', '-Dir', $script:Dir) $installer
     Assert-Ok $out '0.0.1'
@@ -875,6 +986,8 @@ function Invoke-Case_updater {
     Assert-Build $script:Dir '0.0.3' 'stable'
     Assert-Shortcut $script:Dir
     if ((Get-Item -LiteralPath $lnk).LastWriteTimeUtc -le $lnkBefore) { Bad 'the swap did not write the Start menu shortcut again' }
+    # a themepark typed while its file is rewritten would do nothing: one that is right already is not touched
+    if ((Get-Item -LiteralPath $command).LastWriteTimeUtc -ne $commandTime) { Bad 'the swap wrote the themepark command again, though it was right' }
     $prev = @(Get-Content -LiteralPath (Join-Path $script:Dir 'build-prev\install-info.txt'))
     if (-not ($prev -ceq 'version=0.0.1')) { Bad 'build-prev is not version 0.0.1' }
     if (Test-Path -LiteralPath (Join-Path $script:Dir 'build-next')) { Bad 'the swap left a build-next' }
@@ -884,6 +997,7 @@ function Invoke-Case_updater {
     # nothing waiting: the swap only starts the launcher in use
     $out = Invoke-File @('-SwapAndLaunch', '-NoLaunch', '-Dir', $script:Dir) $installer
     Assert-Ok $out '0.0.3'
+    Test-OldCopy $installer
     # an update never touches the Path or the data
     Expect-Eq "the user's Path after the updater" (Get-UserPathRaw)[0] $pathBefore
     Assert-Same 'the data folder' $dataBefore (Get-Snapshot $script:Data)
@@ -894,8 +1008,19 @@ function Invoke-Case_updater {
     Assert-Fail $out 'The source folder has changes of its own'
     Assert-Build $script:Dir '0.0.3' 'stable'
     & git.exe -C (Join-Path $script:Dir 'source') checkout -q -- devtools/win/build.ps1 2>&1 | Out-Host
-    $out = Invoke-File @('-Update', '-Dir', $script:Dir, '-NoLaunch') $installer
+    # the command of an older version: the new one takes its place whole, so who is reading the old one still reads it
+    $older = "$($commandText)rem an older one`r`n"
+    Write-Text $command $older
+    $reader = [System.IO.File]::Open($command, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $out = Invoke-File @('-Update', '-Dir', $script:Dir, '-NoLaunch') $installer
+        $bytes = New-Object byte[] 65536
+        $still = [System.Text.Encoding]::ASCII.GetString($bytes, 0, $reader.Read($bytes, 0, $bytes.Length))
+    } finally { $reader.Close() }
     Assert-Ok $out '0.0.4'
+    if ($still -cne $older) { Bad 'the themepark command was written over in place' }
+    if ([System.IO.File]::ReadAllText($command) -cne $commandText) { Bad 'the update did not bring the themepark command up to date' }
+    Expect-Eq "the files of the command's folder" (@(Get-ChildItem -LiteralPath (Split-Path $command) -Force | ForEach-Object { $_.Name }) -join ' ') 'themepark.cmd'
     Assert-Build $script:Dir '0.0.4' 'stable'
     # themepark update, typed in a new window: the same -Update, run by the command from source\ in the foreground
     New-FakeRelease '0.0.5'
@@ -1087,6 +1212,8 @@ function Invoke-Case_refusals {
 function Invoke-Case_paths {
     $odd = "Jo's PC " + [char]0xE9 + ' ' + [char]0xFC + ' ' + [char]0x65E5 + [char]0x672C
     New-Case 'paths_home' (Join-Path $Work "paths_home\$odd\home dir")
+    $script:Programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'   # as a player's: in the folder too
+    $env:TPW_INSTALL_PROGRAMS = $script:Programs
     Initialize-Fake
     New-FakeRelease '0.0.1'
     Add-SeedData
@@ -1101,6 +1228,7 @@ function Invoke-Case_paths {
     Assert-Build $script:Dir '0.0.1' 'stable'
     Assert-UserPathOnce $script:Dir
     Assert-NewWindow $script:Dir '0.0.1'
+    Assert-Shortcut $script:Dir
     Assert-Same 'the old clone' $cloneBefore (Get-Snapshot $clone)
     # install folders with odd names
     New-Case 'paths_dir'
@@ -1116,6 +1244,7 @@ function Invoke-Case_paths {
         Assert-Build $d '0.0.1' 'stable'
         Assert-UserPathOnce $d
         Assert-NewWindow $d '0.0.1'
+        Assert-Shortcut $d
     }
     # a ; or a % cannot be on the Path: the install works, the command is not added, and the player is told
     foreach ($name in @('semi;colon', 'percent %USERPROFILE% x')) {
@@ -1288,6 +1417,73 @@ function Invoke-Case_buildfail {
     Assert-Build $script:Dir '0.0.2' 'stable'
 }
 
+# Something holds the new build while the switch moves it, as a virus scanner does with new files: its folder, then a file
+# in it, stays open until 2 seconds after the old build has moved. The switch waits, and then the whole new build is in
+# place. (For an open file Windows 11 and Server 2025 say "access denied", and there Move-Item would go on file by file:
+# with it, the second half of this case fails on them. Server 2022 refuses in a way that Move-Item can try again.)
+function Invoke-Case_held {
+    New-Case 'held'
+    Initialize-Fake
+    New-FakeRelease '0.0.1'
+    $out = Invoke-Line @{ NoLaunch = $true }
+    Assert-Ok $out '0.0.1'
+    Add-SeedData
+    $dataBefore = Get-Snapshot $script:Data
+    $installer = Join-Path $script:Dir 'source\install.ps1'
+    $before = '0.0.1'
+    foreach ($held in @(@('0.0.2', 'folder'), @('0.0.3', 'first file'))) {
+        $version = $held[0]
+        Note "the new build's $($held[1]) held open during the switch to $version"
+        New-FakeRelease $version
+        Set-Location -LiteralPath $script:Dir
+        $out = Invoke-File @('-Update', '-Stage', '-Dir', $script:Dir) $installer
+        Assert-Ok $out $version
+        $next = Join-Path $script:Dir 'build-next'
+        $ready = Join-Path $script:C "held-$version.txt"
+        $holder = Join-Path $script:C "hold-$version.ps1"
+        # Windows does not move a folder that is a program's own folder, nor one with an open file in it
+        $folder = $next
+        if ($held[1] -ne 'folder') {
+            $folder = $script:C
+            Write-Text (Join-Path $next 'a-first-file.txt') 'held'
+        }
+        Write-Text $holder (@(
+            'param($Dir, $Version, $Ready, $What)'
+            '$f = $null'
+            'if ($What -ne "folder") { $f = [System.IO.File]::Open("$Dir\build-next\a-first-file.txt", "Open", "Read", "None") }'
+            '[System.IO.File]::WriteAllText($Ready, "held")'
+            '$old = "$Dir\build-prev\install-info.txt"'
+            'for ($i = 0; $i -lt 1200; $i++) {'
+            '    if ((Test-Path -LiteralPath $old) -and ([System.IO.File]::ReadAllText($old) -match "version=$([regex]::Escape($Version))\s")) { break }'
+            '    Start-Sleep -Milliseconds 50'
+            '}'
+            'Start-Sleep -Seconds 2'
+            'if ($f) { $f.Close() }'
+            'if ($i -ge 1200) { exit 1 }'
+            'exit 0'
+        ) -join "`r`n")
+        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $p = Start-Process -FilePath $powershell -PassThru -WindowStyle Hidden -WorkingDirectory $folder -ArgumentList (
+            '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Dir "{1}" -Version {2} -Ready "{3}" -What "{4}"' -f $holder, $script:Dir, $before, $ready, $held[1])
+        $null = $p.Handle
+        for ($i = 0; $i -lt 240 -and -not (Test-Path -LiteralPath $ready); $i++) { Start-Sleep -Milliseconds 250 }
+        if (-not (Test-Path -LiteralPath $ready)) { Bad 'the holder did not start' }
+        $out = Invoke-File @('-SwapAndLaunch', '-NoLaunch', '-Dir', $script:Dir) $installer
+        Assert-Ok $out $version
+        if (-not $p.WaitForExit(70000)) { $p.Kill(); Bad 'the holder did not end' }
+        Expect-Eq "the holder's exit code" $p.ExitCode 0
+        Assert-Build $script:Dir $version 'stable'
+        foreach ($name in 'build-next', 'build\build-next') {
+            if (Test-Path -LiteralPath (Join-Path $script:Dir $name)) { Bad "the switch left $name" }
+        }
+        $prev = @(Get-Content -LiteralPath (Join-Path $script:Dir 'build-prev\install-info.txt'))
+        if (-not ($prev -ceq "version=$before")) { Bad "build-prev is not version $before" }
+        Assert-NewWindow $script:Dir $version
+        $before = $version
+    }
+    Assert-Same 'the data folder' $dataBefore (Get-Snapshot $script:Data)
+}
+
 # Stopped in the middle of the build, the way the updater stops it (the whole process tree ended) or a power cut would: a
 # half build-next is left, the launcher in use works, and the next run recovers. (Ctrl+C's RESULT line needs a console
 # and is not tested here.)
@@ -1331,6 +1527,38 @@ function Invoke-Case_interrupt {
     $out = Invoke-Line @{ NoLaunch = $true }
     Assert-Ok $out '0.0.3'
     Assert-Build $script:Dir '0.0.3' 'stable'
+
+    Note 'ended between the two moves of the switch: themepark puts the launcher from before it back'
+    $prev = Join-Path $script:Dir 'build-prev'
+    if (Test-Path -LiteralPath $prev) { Remove-Item -LiteralPath $prev -Recurse -Force }
+    [System.IO.Directory]::Move((Join-Path $script:Dir 'build'), $prev)
+    Assert-NewWindow $script:Dir '0.0.3'
+    Assert-Build $script:Dir '0.0.3' 'stable'
+    if (Test-Path -LiteralPath $prev) { Bad 'build-prev is still there after themepark put it back' }
+
+    # git's own filter, slow on the last file: the kill comes with some files of the new version there and git's lock held
+    Note 'ended while the source of 0.0.4 is unpacked'
+    $src = Join-Path $script:Dir 'source'
+    $lock = Join-Path $src '.git\index.lock'
+    Write-Text (Join-Path $src '.git\info\attributes') "zz-last.txt filter=slow`n"
+    [void](Invoke-Git $src @('config', 'filter.slow.smudge', 'sleep 603; cat'))
+    Write-Text (Join-Path $script:Fake 'zz-last.txt') "the last file`n"
+    [void](Invoke-GitF @('add', '-A'))
+    New-FakeRelease '0.0.4'
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $p = Start-Process -FilePath $powershell -PassThru -WindowStyle Hidden -WorkingDirectory $script:Dir -ArgumentList (
+        '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Update -Stage -Dir "{1}"' -f (Join-Path $src 'install.ps1'), $script:Dir)
+    for ($i = 0; $i -lt 240 -and -not (Test-Path -LiteralPath $lock); $i++) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Seconds 2
+    Stop-Tree $p
+    if (-not (Test-Path -LiteralPath $lock)) { Bad 'the kill did not come while git unpacked the source' }
+    [void](Invoke-Git $src @('config', 'filter.slow.smudge', 'cat'))
+    Assert-Build $script:Dir '0.0.3' 'stable'
+    $out = Invoke-File @('-Update', '-Stage', '-Dir', $script:Dir) (Join-Path $src 'install.ps1')
+    Assert-Ok $out '0.0.4'
+    $out = Invoke-File @('-SwapAndLaunch', '-NoLaunch', '-Dir', $script:Dir) (Join-Path $src 'install.ps1')
+    Assert-Build $script:Dir '0.0.4' 'stable'
+    if (Test-Path -LiteralPath (Join-Path $src '.git\tpw-checkout')) { Bad 'the marker of the half checkout is still there' }
     Assert-Same 'the data folder' $dataBefore (Get-Snapshot $script:Data)
 }
 
@@ -1368,7 +1596,14 @@ function New-RealRelease([string]$version) {
     $tags = @((Invoke-Git $repo @('tag', '-l')) | Where-Object { $_ })
     if ($tags.Count -gt 0) { [void](Invoke-Git $repo (@('tag', '-d') + $tags)) }
     Write-Text (Join-Path $repo 'launcher\VERSION.txt') "$version`n"
-    [void](Invoke-Git $repo @('add', 'launcher/VERSION.txt'))
+    # built with TPW_UPDATE_TEST_HOOKS (CMakeLists.txt): only such a launcher asks another program than curl
+    # (TPW_NET_CURL) and keeps TPW_INSTALL_REPO, which Invoke-UpdatePress needs; one given to players has neither
+    $lists = Join-Path $repo 'CMakeLists.txt'
+    $text = [System.IO.File]::ReadAllText($lists)
+    $on = [regex]::Replace($text, '(?m)^( *option\(TPW_UPDATE_TEST_HOOKS .*) OFF\)', '$1 ON)')
+    if ($on -ceq $text) { Bad 'the checkout''s CMakeLists.txt has no TPW_UPDATE_TEST_HOOKS to turn on' }
+    [System.IO.File]::WriteAllText($lists, $on, (New-Object System.Text.UTF8Encoding($false)))
+    [void](Invoke-Git $repo @('add', 'launcher/VERSION.txt', 'CMakeLists.txt'))
     [void](Invoke-Git $repo @('commit', '-q', '-m', "Release $version"))
     [void](Invoke-Git $repo @('tag', "v$version"))
     # The submodules' addresses are relative (../tpw-decomp), so they resolve beside the release repository: bare copies
@@ -2272,7 +2507,7 @@ exit `$LASTEXITCODE
     Assert-Same 'the data folder' $dataBefore (Get-Snapshot $script:Data)
 }
 
-$all = @('fresh', 'legacy', 'rerun', 'updater', 'dev', 'tags', 'refusals', 'paths', 'missing', 'nogit', 'buildfail', 'interrupt', 'interrupt_first', 'tui', 'winpath', 'uninstall')
+$all = @('fresh', 'legacy', 'rerun', 'updater', 'held', 'dev', 'tags', 'refusals', 'paths', 'missing', 'nogit', 'buildfail', 'interrupt', 'interrupt_first', 'tui', 'winpath', 'uninstall')
 if (-not $Cases -or $Cases.Count -eq 0) { $Cases = $all }
 $failed = @()
 foreach ($c in $Cases) {

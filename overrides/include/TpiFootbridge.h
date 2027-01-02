@@ -58,6 +58,20 @@ inline bool TpiFootbridgeWall(TpiFootbridgeCell here, TpiFootbridgeCell next, in
     return next.mode != 1 && next.mode != 0x1e;
 }
 
+// How far first person's eye stays from a closed side of a footbridge or tunnel square (a square is ten units). The
+// tunnels' side walls stand on the side itself, and at the Polar tunnel's mouth lean up to 1.8 units in over the floor, so
+// the Mac's walk, which stops on a closed side, put the eye on or behind the wall and the view through it.
+constexpr float kTpiFirstPersonAside = 2.5f;
+
+// One axis of the eye's place in the square `index`, `low` and `high` its closed sides: moved toward the middle by at most
+// `reach` while it is nearer than the margin to a closed side. It never leaves the square and never passes the margin.
+inline float TpiFirstPersonAside(float at, int index, bool low, bool high, float reach) {
+    const float least = index * 10.0f + kTpiFirstPersonAside, most = index * 10.0f + 10.0f - kTpiFirstPersonAside;
+    if (low && at < least) return at + reach < least ? at + reach : least;
+    if (high && at > most) return at - reach > most ? at - reach : most;
+    return at;
+}
+
 inline bool TpiFootbridgeWander(bool staff, bool staffBridgeMod) {
     return TpiWorldInPlay() || (staff && staffBridgeMod);
 }

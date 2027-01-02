@@ -1,5 +1,6 @@
 // log_file.cpp: the launcher's log file (log_file.h).
 #include "log_file.h"
+#include "device_name.h"
 #include "path_text.h"
 
 #include <SDL3/SDL.h>
@@ -148,12 +149,17 @@ std::string WrittenTime(const fs::path& file) {
 std::string CommandLine(int argc, const char* const* argv) {
     std::string line;
     for (int i = 0; i < argc; ++i) {
-        const std::string arg = argv[i] != nullptr ? argv[i] : "";
+        std::string arg = argv[i] != nullptr ? argv[i] : "";
+        // Words of the player's own that no rule can know: a text to type into the game (a password, a park's name), a server
+        // of their own, and a screen's name (its model stays).
+        const std::string option = i > 0 && argv[i - 1] != nullptr ? argv[i - 1] : "";
+        if (option == "--type" || option == "--online-server") arg = "<hidden>";
+        else if (option == "--display") arg = DeviceNameForLog(arg.c_str());
         if (i > 0) line += ' ';
         if (arg.empty() || arg.find_first_of(" \t\"") != std::string::npos) {
             line += '"';
             for (char c : arg) {
-                if (c == '"' || c == '\\') line += '\\';
+                if (c == '"') line += '\\';   // a \ stays one: doubled, a home folder looked like no path to the anonymizer
                 line += c;
             }
             line += '"';
@@ -627,9 +633,16 @@ bool OpenLogFile(const fs::path& folder, const std::string& firstLine, int argc,
             std::string all = text;
             if (!all.empty() && all.back() != '\n') all += '\n';
             for (const fs::path& file : old) all += FoldedOldLog(file, ++highest, kLogKeepBytes, gScrubIdentity.load());
+            // The lines since the last launch that went through the file (all of them, for a launcher before the marks).
+            const size_t mark = all.rfind(std::string("\n") + kLogHiddenLine);
+            const size_t since = mark == std::string::npos ? 0 : mark + 1 + std::strlen(kLogHiddenLine);
+            const std::string late = all.substr(since), hidden = Scrub(gScrubIdentity.load(), late);
+            const bool changed = hidden != late;
+            if (changed) all.replace(since, std::string::npos, hidden);
             size_t cut = 0;
             std::string kept = TrimLog(all, kLogKeepBytes, &cut);
-            if (cut > 0 || dropped > 0 || !old.empty()) {
+            bool clean = !all.empty();
+            if (cut > 0 || dropped > 0 || changed || !old.empty()) {
                 if (Rewrite(lock, path, kept)) {
                     // An old file that cannot be removed (an older launcher still has it open) is said so: the next launch
                     // puts it in again.
@@ -649,10 +662,12 @@ bool OpenLogFile(const fs::path& folder, const std::string& firstLine, int argc,
                     if (got == Lock::kNone) notes += "log: the file could not be locked here, so it was cut without its lock\n";
                     text = std::move(kept);
                 } else {
+                    clean = false;
                     highest = HighestRunNumber(text);   // the old files stay, for the next launch
                     notes += "log: the file could not be cut this launch\n";
                 }
             }
+            if (clean) notes += kLogHiddenLine;
         }
     }
     if (got == Lock::kExclusive) HoldShared(lock, true);
@@ -697,6 +712,35 @@ void CloseLogFile() {
     gRunTag[0] = '\0';
 }
 
+#ifndef _WIN32
+void WriteFramesScrubbed(void* const* frames, int depth, void (*writeFrames)(void* const*, int, int), int fdA, int fdB) {
+    int ends[2];
+    if (writeFrames == nullptr || pipe(ends) != 0) return;
+    // Neither end may wait: a frame longer than the pipe holds loses its end, and a crash handler never hangs.
+    fcntl(ends[0], F_SETFL, O_NONBLOCK);
+    fcntl(ends[1], F_SETFL, O_NONBLOCK);
+    for (int i = 0; i < depth; ++i) {
+        writeFrames(frames + i, 1, ends[1]);
+        static char text[8192];
+        size_t length = 0;
+        ssize_t got = 0;
+        while (length < sizeof text - 1 && ((got = read(ends[0], text + length, sizeof text - 1 - length)) > 0 || (got < 0 && errno == EINTR)))
+            if (got > 0) length += static_cast<size_t>(got);
+        if (length == 0) continue;
+        if (text[length - 1] != '\n') text[length++] = '\n';
+        // The Mac numbers the frames of each call from 0 ("0   libsystem_c.dylib"): the frame's own number, as in one call.
+        if (length > 3 && text[0] == '0' && text[1] == ' ' && text[2] == ' ') {
+            if (i >= 10) text[0] = static_cast<char>('0' + i / 10 % 10);
+            text[i >= 10 ? 1 : 0] = static_cast<char>('0' + i % 10);
+        }
+        if (fdA >= 0) WriteScrubbed(fdA, text, length);
+        if (fdB >= 0) WriteScrubbed(fdB, text, length);
+    }
+    close(ends[0]);
+    close(ends[1]);
+}
+#endif
+
 void LogDisplayOnce() {
     static std::atomic<bool> said{false};
     if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0 || said.exchange(true)) return;
@@ -711,15 +755,15 @@ void LogDisplayOnce() {
     std::string line = "display: " + std::to_string(count) + (count == 1 ? " screen: " : " screens: ");
     const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
     for (int i = 0; i < count; ++i) {
-        const char* name = SDL_GetDisplayName(displays[i]);
+        const std::string name = DeviceNameForLog(SDL_GetDisplayName(displays[i]));
         const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(displays[i]);
         char text[256];
         if (mode != nullptr)
             std::snprintf(text, sizeof text, "%s\"%s\" %dx%d points, scale %.2f, %.0f Hz%s", i > 0 ? "; " : "",
-                          name != nullptr ? name : "?", mode->w, mode->h, mode->pixel_density, mode->refresh_rate,
+                          name.c_str(), mode->w, mode->h, mode->pixel_density, mode->refresh_rate,
                           displays[i] == primary ? " (primary)" : "");
         else
-            std::snprintf(text, sizeof text, "%s\"%s\" (no mode: %s)", i > 0 ? "; " : "", name != nullptr ? name : "?",
+            std::snprintf(text, sizeof text, "%s\"%s\" (no mode: %s)", i > 0 ? "; " : "", name.c_str(),
                           SDL_GetError());
         line += text;
     }

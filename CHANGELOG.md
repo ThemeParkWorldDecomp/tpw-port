@@ -1,6 +1,52 @@
 # Changelog
 
-## 0.8.1 (not released yet)
+## 0.9.0 (not released yet)
+
+### New Features
+
+- The launcher's Mods box now shows who made each mod beside its name (By CornyDonkeh, for example), without opening its row
+- Each mod's row in the launcher's Mods box now says what the mod does to your saved parks, and the launcher asks before you turn on or off a mod that parks can come to depend on
+- When a saved park needs rides this game doesn't have, the message now names the mod they come from
+- A park you save with mods on now keeps a list of them. When it needs a mod that is off, or that this game doesn't have, the message names that mod. A park saved with no mod on is the same file as before, and published parks never carry the list
+- When a park was not opened because a mod it needs is off, the launcher now offers to turn that mod on. When turning it on is not enough, it says what is missing
+- New mod: Friendlier sideshows. Visitors enjoy a game at a sideshow more and mind a loss less. Not in online parks. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- New mod: Large crowds. Visitors go on coming past 1,500, up to 10,000. A park that has grown past what the original game can hold needs the mod to open; without it the park is kept as it was. Not in online parks. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- New mod: Refresh saved capacities. Shops, toilets and sideshows in your saved parks get the larger capacities you have set in the game's settings files. The change stays in the park once you save it. Not in online parks. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- New mod: Live service counter. The status panels of shops, toilets and sideshows show how many visitors are being served right now, instead of last month's customers. Not in online parks. Off until you turn it on in Mods (Thanks @CornyDonkeh)
+- The Linux AppImage now updates itself. Press Update and Relaunch, and the launcher downloads the new AppImage, checks it, puts it in the old one's place and opens it. If the new version does not open, the old one comes back. An AppImage from before this version cannot do it yet, so download this one by hand, for the last time
+- Discs from before version 2.0 (the US 1.0 and 1.1 discs, and older European ones) can now be brought to 2.0 by the launcher, on any system. Drop the disc and EA's free 2.0 update, `TPPatchTwoEUROAMER20000324a.exe`, together or one after the other, in any order. The launcher reads the update and never runs it, and uses only files that are exactly the 2.0 game's. It used to ask for a Windows computer to apply the update on
+
+### Bug Fixes
+
+- On Linux, the launcher now also looks for updates on computers without curl, such as a new Ubuntu desktop, by using wget. It used to find no updates there, and did not say why. Where neither is installed, it now says so
+- Fixed the update button opening the download page when an older copy of the launcher, kept from before the last update, was opened by mistake. "Update and Relaunch" in an older copy now takes you to the newest version, and on a Mac an update removes the older copy's app. If your launcher still opens the download page, open STP/TPW Launcher from Applications (on Windows, from the Start menu, and on Linux, from the applications menu)
+- On a Mac, "Update and Relaunch" with a second launcher open now asks you to close the other one after about 10 seconds. It used to wait 5 minutes and then blame a game
+- Fixed parts of the bridges in the SimCoaster/TPI mod's Land of Invention and Polar Zone worlds vanishing, such as the floor under your feet in first person: every part now stays while any of it is in view (the launcher converts the Theme Park Inc worlds again once)
+- Fixed the first person view going into the side walls of the tunnels, and seeing through them, in the SimCoaster/TPI mod's Arabian Nights and Polar Zone worlds: you now stay a step away from the walls
+- The log file and Export logs hide your name, home folder, computer name, e-mail address, network addresses and drives' names however the system writes them, with new tests that try every spelling on macOS, Linux and Windows
+- The anonymizing covers the names of screens, televisions, headphones and gamepads: a model's name stays, your own words become a *
+- The anonymizing covers your online account's name and the names of parks you save, publish or download
+- The anonymizing covers the line that says how the launcher was started: a text to type and the address of an online server of your own are left out
+- Every start of the launcher puts the log file that is already there through the same rules, and a check that runs on every change to the code guards that each new log line goes through them
+- What the launcher and the game print in a terminal, what Windows collects in the log file and the list a crash leaves are anonymous like the log file's own lines
+- A name in a very long line, or in text a Windows tool prints as UTF-16, is hidden in the log file too, with a test that plants a made-up player and searches every byte the launcher writes
+- The installers' last-build.log hides everything the log file hides: your name in every spelling, your full name, other accounts, the computer, drives, network addresses, e-mail addresses and passwords
+- Android's own log and the lines tpw_launcher --check-updates and --write-icon print name no file, folder or player
+- Macs with an Intel processor: the game no longer quits by itself when it divides by zero, which the original does in a few places and which Apple's own chips, Windows and Linux already let pass
+- In a park with more visitors than its limit, the bus or ferry no longer waits up to 150 seconds at its stop before it takes visitors home
+- A damaged saved park whose list of visitors, staff and rides points outside the game's memory is no longer loaded: the game says so and keeps the file as it was. Before, the game could crash or spoil the park
+- If the computer goes off in the middle of an update and the launcher no longer opens, typing `themepark` in a terminal now brings the version from before back. It used to ask you to install again
+- If an update is cut off while it unpacks the new version's source, the next update now picks up from there. It used to refuse every update after that, with "The source folder has changes of its own"
+- Opening the launcher twice in the same moment no longer makes one of the two close at once
+- An update that fails because the disk ran full now says that the build failed. It used to say that the build finished but made no launcher
+- On Windows, the launcher is now in the Start menu for players whose user name has letters Windows' own language does not use, such as a Japanese name on an English Windows. It used to be left out
+- On Windows, an install or update no longer goes wrong when Windows still has one of the new files open at the moment they are put in place. On Windows on ARM it could end, now and then, with no launcher at all
+- On Windows on ARM, Update and Relaunch with a second launcher open now asks you to close that one first, as on the Mac
+- On Windows, typing `themepark` in the moment an update puts the new version in place no longer does nothing now and then
+- In the Flatpak, the update button no longer tells players who downloaded the .flatpak file themselves to type `themepark update`, a command they do not have. It opens the release page with the new Flatpak instead
+- A disc from before version 2.0, dropped alone, is now called that, with the name of the update that completes it. The launcher used to ask some players for the very disc they had just dropped
+- EA's 2.0 update, dropped alone, is now recognized, and the launcher says that it needs the game's disc
+- A game folder that was patched on Windows no longer shows "Language pack refused" for its own Dutch, Italian and Polish text
 
 ## 0.8.0 (2026-12-31)
 

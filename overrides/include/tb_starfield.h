@@ -241,7 +241,8 @@ struct SSpriteGroup {
     SSpriteGameData* mFirst;       // 0x0c  the sprites of this kind, the largest mDepth first
     int32_t mBlend;                // 0x10  the blending key
 };
-extern SSpriteGroup gSpriteGroups[0x800];   // engine data 0x10169154 (not exported; name invented)
+// TPW_PORT_FIX mods gSpriteGroups | Mac: 0x800 kinds, one for each sprite a picture may have | Port: the size is where it is defined (src/engine/SpriteManager.cpp) | Why: tpw-mods large-crowds, include/LargeCrowdSprites.h
+extern SSpriteGroup gSpriteGroups[];
 
 // The sprite manager (engine). 0x2410 bytes on the Mac; the pointer tables make the host's
 // longer. Construction and shutdown are in src/engine/SpriteManager.cpp, the rest in
@@ -250,6 +251,8 @@ extern SSpriteGroup gSpriteGroups[0x800];   // engine data 0x10169154 (not expor
 class CSpriteManager {
 public:
     enum : int32_t { kMaxSprites = 0x800, kMaxLists = 0x80 };
+    // TPW_PORT_FIX mods CSpriteManager | Mac: room for kMaxSprites | Port: room for a sprite of every thing the large table holds (include/ThingTable.h); how many a picture takes is tpw::SpriteLimit(), kMaxSprites without that table | Why: tpw-mods large-crowds: 10,000 visitors in view
+    enum : int32_t { kSpriteRoom = 0x8000 };
 
     CSpriteManager();                      // 0x10031538
     ~CSpriteManager();                     // 0x1003157c
@@ -275,8 +278,8 @@ public:
     // The Mac's partial sprite table has room for 0x80 (the list table follows at 0x2200)
     // but AddPartialSprite lets 0x800 in, so the 129th and later overwrite the lists, the
     // blob shadow pointer and the counts. Here the table has its own room.
-    SSpriteGameData* mSprites[kMaxSprites];          // 0x0000  mF2404 of them
-    SSpriteGameData* mPartialSprites[kMaxSprites];   // 0x2000  mF2408 of them
+    SSpriteGameData* mSprites[kSpriteRoom];          // 0x0000  mF2404 of them
+    SSpriteGameData* mPartialSprites[kSpriteRoom];   // 0x2000  mF2408 of them
     CSpriteList* mLists[kMaxLists];                  // 0x2200  mF240C of them
     CTextureEntry* mTextures;              // 0x2400  an array made with new[]: the blob shadow
     int32_t mF2404;                        // 0x2404  0  (sprites)

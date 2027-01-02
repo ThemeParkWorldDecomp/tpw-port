@@ -404,14 +404,14 @@ bool Place(Link& s, const std::string& local, const std::vector<uint8_t>& bytes)
         out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         out.close();
         if (!out) {
-            Note(s, "could not write " + tpw::PathText(part));
+            Note(s, "could not write the park to the user folder");   // no park's name in the log: a player's own words, or a friend's
             std::filesystem::remove(part, ec);
             return false;
         }
     }
     std::filesystem::rename(part, path, ec);
     if (ec) {
-        Note(s, "could not move the park to " + tpw::PathText(path) + ": " + ec.message());
+        Note(s, "could not move the park to its place: " + ec.message());
         std::filesystem::remove(part, ec);
         return false;
     }
@@ -440,7 +440,7 @@ int32_t DoDownload(Link& s, Conn& control, const Command& command) {
     Conn data;
     if (!control.Open()) return kErrorClosed;
     if (!ParkPaths(command.a, command.b)) {
-        Note(s, "refused a download that is not a park (" + command.a + ")");
+        Note(s, "refused a download that is not a park");
         return kErrorNoFile;
     }
     int32_t error = OpenData(s, control, data);
@@ -449,7 +449,7 @@ int32_t DoDownload(Link& s, Conn& control, const Command& command) {
     int code = Ask(s, control, "LIST " + command.a, error);
     if (code == 0) return error;
     if (code == 550) {
-        Note(s, command.a + " is not on the server");
+        Note(s, "the park is not on the server");
         return kErrorNoFile;
     }
     if (code != 150 && code != 125) return kErrorAnswer;
@@ -488,11 +488,11 @@ int32_t DoDownload(Link& s, Conn& control, const Command& command) {
         return kErrorClosed;
     }
     if (const char* why = CheckPark(bytes.data(), bytes.size(), s.legal)) {
-        Note(s, "refused the park " + command.a + ": " + why);
+        Note(s, std::string("refused the park: ") + why);
         return kErrorAnswer;
     }
     if (!Place(s, command.b, bytes)) return kErrorSocket;
-    Note(s, "downloaded " + command.a + " (" + std::to_string(bytes.size()) + " bytes)");
+    Note(s, "downloaded a park (" + std::to_string(bytes.size()) + " bytes)");
     return 0;
 }
 

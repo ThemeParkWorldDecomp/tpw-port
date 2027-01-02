@@ -676,6 +676,7 @@ SupplementResult ImportUnofficialLanguages(Source& source, const std::string& as
         std::map<std::string, Bytes> bytes;
         std::string err;
         bool unknownText = false;
+        size_t official = 0, updated = 0;   // the game's own tables, and other ones of those EA's 2.0 update replaces
         for (const auto& item : c.text) {
             if (item.first.size() < 4 || item.first.substr(item.first.size() - 4) != ".str") continue;
             Bytes b;
@@ -683,7 +684,10 @@ SupplementResult ImportUnofficialLanguages(Source& source, const std::string& as
                 unknownText = true;
                 break;
             }
-            unknownText = unknownText || !Official(b);
+            const bool own = Official(b);
+            official += own;
+            updated += !own && (item.first == "uitext.str" || item.first == "chat_commands.str");
+            unknownText = unknownText || !own;
             bytes.emplace(item.first, std::move(b));
         }
         // Text tables that are no translation are said (a drop of them alone would otherwise say nothing about them):
@@ -697,6 +701,13 @@ SupplementResult ImportUnofficialLanguages(Source& source, const std::string& as
         };
         if (!unknownText) {
             if (!bytes.empty()) note(" are the game's own, not a translation");
+            continue;
+        }
+        // A game folder's Dutch, Italian or Polish with the game's own tables but for the two EA's 2.0 update replaces (an
+        // installed game the update was applied to on Windows) is another version of the game, not a translation.
+        if (err.empty() && c.language != "English" && c.language != "American" && c.data == c.prefix + "data/" &&
+            official >= 5 && official + updated == bytes.size()) {
+            note(" are the game's own (another version of the game's text), not a translation");
             continue;
         }
         const bool russian = err.empty() && RussianProject(bytes);

@@ -463,6 +463,7 @@ case_shells() {
 
 # The launcher's Update button: --update --stage, then --swap-and-launch --wait-pid, as install.sh in source/ runs them.
 case_updater() {
+    local openpid=''
     new_case updater
     fake_init
     fake_release 0.0.1
@@ -513,6 +514,39 @@ case_updater() {
     # nothing waiting: the swap only starts the launcher in use
     run_file "$C/u5" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
     ok_run "$C/u5" 0.0.3
+    # the button of an old launcher run from build-prev, with build the newest: the stage finds nothing to build, and the
+    # swap waits for it and starts the launcher in use; nothing moves
+    run_file "$C/u5b" "$DIR/source/install.sh" --update --stage --dir "$DIR"
+    ok_run "$C/u5b" 0.0.3
+    [ ! -e "$DIR/build-next" ] || bad "a stage with nothing new left a build-next"
+    seen=$(launch_count "$DIR" "STP/TPW Launcher v0.0.3 args= cwd=$DIR")
+    bash -c 'exec -a "$1" sleep 3' bash "$DIR/build-prev/tpw_launcher" &
+    waitpid=$!
+    run_file "$C/u5c" "$DIR/source/install.sh" --swap-and-launch --wait-pid "$waitpid" --dir "$DIR"
+    ok_run "$C/u5c" 0.0.3
+    kill -0 "$waitpid" 2>/dev/null && bad "the swap did not wait for the old launcher"
+    wait "$waitpid" 2>/dev/null
+    check_build "$DIR" 0.0.3 stable
+    expect_in "$DIR/build-prev/install-info.txt" "version=0.0.1"
+    wait_for_count "$DIR" "STP/TPW Launcher v0.0.3 args= cwd=$DIR" "$seen" || bad "the swap did not start the launcher in use"
+    # the same with a new build waiting: it is switched to, and build-prev is the one that was in use. A second old
+    # launcher still open is named within seconds first, since the switch deletes its folder (one that waited on would
+    # outlast the stand-in's minute and go ahead)
+    cp -R "$DIR/build" "$DIR/build-next"
+    open_as "$DIR/build-prev/tpw_launcher"
+    run_file "$C/u5d" "$DIR/source/install.sh" --swap-and-launch --wait-pid 99999999 --dir "$DIR"
+    fail_run "$C/u5d" 'Another STP/TPW Launcher is open. Close it and try again. Nothing was switched.'
+    kill -0 "$openpid" 2>/dev/null || bad "the stand-in for the second old launcher ended too early"
+    close_it "$openpid"
+    expect_in "$DIR/build-prev/install-info.txt" "version=0.0.1"
+    bash -c 'exec -a "$1" sleep 3' bash "$DIR/build-prev/tpw_launcher" &
+    waitpid=$!
+    run_file "$C/u5e" "$DIR/source/install.sh" --swap-and-launch --wait-pid "$waitpid" --no-launch --dir "$DIR"
+    ok_run "$C/u5e" 0.0.3
+    wait "$waitpid" 2>/dev/null
+    expect_in "$DIR/build-prev/install-info.txt" "version=0.0.3"
+    [ ! -e "$DIR/build-next" ] || bad "the swap from the old launcher left a build-next"
+    [ ! -e "$DIR/switch-failed.txt" ] || bad "the swap left the reason of the failed one"
     # an update never touches the PATH lines or the data
     cmp -s "$C/profile-before" "$H/.profile" || bad "the updater changed ~/.profile"
     cmp -s "$C/bashrc-before" "$H/.bashrc" || bad "the updater changed ~/.bashrc"
@@ -543,6 +577,12 @@ case_updater() {
     [ "$RC" != 0 ] || bad "themepark update ran while the launcher was running"
     expect_text "$C/u9" "themepark: the launcher is running (process $fakepid)"
     grep -q '^STEP ' "$C/u9" && bad "themepark update started the installer while the launcher was running"
+    # and while the one before the last switch runs, whose folder the update deletes
+    open_as "$DIR/build-prev/tpw_launcher"
+    run_themepark "$C/u9b" update --no-launch
+    close_it "$openpid"
+    [ "$RC" != 0 ] || bad "themepark update ran while the old launcher was running"
+    expect_text "$C/u9b" "themepark: the launcher is running (process $openpid)"
     check_build "$DIR" 0.0.5 stable
     # its options go to the installer: themepark update --dev moves the install to main
     run_themepark "$C/u10" update --dev --no-launch
@@ -1072,6 +1112,7 @@ case_real() {
 real_release() { # VERSION
     printf '%s\n' "$1" >"$C/release-repo/launcher/VERSION.txt"
     git -C "$C/release-repo" add launcher/VERSION.txt
+    hooks_on "$C/release-repo"
     git -C "$C/release-repo" -c user.name=ci -c user.email=ci@example.invalid -c commit.gpgsign=false commit -q -m "Release $1"
     git -C "$C/release-repo" tag "v$1"
 }

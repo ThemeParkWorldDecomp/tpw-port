@@ -2,7 +2,9 @@
 // its run headers, the cut to its newest 5 MB (at a run header, or at a line), the old one-file-per-run logs and Windows'
 // launcher.log and game.log folded in, the lock that keeps a launch from cutting a file in use, and Export logs
 // (platform/log_export.h) made from it. No window and no game.
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -15,8 +17,12 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <io.h>        // _dup, _dup2, _close
 #include <process.h>   // _getpid
+#define TPW_FD(name) _##name
 #else
+#define TPW_FD(name) name
+#include <execinfo.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -96,6 +102,58 @@ long ProcessId() {
     return static_cast<long>(getpid());
 #endif
 }
+
+// The descriptor stderr goes to for a while (a file in `folder`), and what was written to it.
+struct StderrTo {
+    explicit StderrTo(const fs::path& to) : file(to) {
+        std::fflush(stderr);
+        saved = TPW_FD(dup)(TPW_FD(fileno)(stderr));
+        std::FILE* made = std::fopen(file.string().c_str(), "wb");
+        if (made != nullptr) {
+            TPW_FD(dup2)(TPW_FD(fileno)(made), TPW_FD(fileno)(stderr));
+            std::fclose(made);
+        }
+    }
+    std::string Done() {
+        std::fflush(stderr);
+        TPW_FD(dup2)(saved, TPW_FD(fileno)(stderr));
+        TPW_FD(close)(saved);
+        std::string text = Slurp(file);
+        text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());   // Windows' text mode
+        return text;
+    }
+    fs::path file;
+    int saved = -1;
+};
+
+// A made-up player, for what the log must not say.
+const tpw::ScrubIdentity& Planted() {
+    static const tpw::ScrubIdentity identity = [] {
+        tpw::ScrubInputs inputs;
+#ifdef _WIN32
+        inputs.windows = true;
+        inputs.homes = {"C:\\Users\\qzplayer"};
+#else
+        inputs.homes = {"/Users/qzplayer", "/srv/people/qzplayer"};
+#endif
+        inputs.users = {"qzplayer"};
+        inputs.people = {"Qzora Vexley"};
+        inputs.hosts = {"QZ-TOWER"};
+        return tpw::MakeScrubIdentity(inputs);
+    }();
+    return identity;
+}
+
+#ifndef _WIN32
+// What backtrace_symbols_fd writes for a frame: a library's full path. Frame 5 has none.
+void FakeFrames(void* const* frames, int count, int fd) {
+    for (int i = 0; i < count; ++i) {
+        const long n = static_cast<long>(reinterpret_cast<intptr_t>(frames[i]));
+        const std::string line = n == 5 ? "0   ???   0x5\n" : "0   /srv/people/qzplayer/games/launcher(+0x" + std::to_string(n) + ") [qzplayer]\n";
+        (void)!write(fd, line.data(), line.size());
+    }
+}
+#endif
 
 }  // namespace
 
@@ -239,6 +297,126 @@ int main() {
     // A folder that cannot be made: false and why.
     Touch(root / "a-file");
     Check(!tpw::OpenLogFile(root / "a-file" / "logs", "x", 1, argv, err) && !err.empty(), "OpenLogFile on a file's path fails");
+
+    // ---- What each way into the log and to stderr does with a planted player's name (log_exits_tests.cpp drives them all)
+    {
+        const tpw::ScrubIdentity* mine = tpw::gScrubIdentity.exchange(&Planted());
+        const auto clean = [](const std::string& text) {
+            std::string low;
+            for (const char c : text) low += c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+            return low.find("qzplayer") == std::string::npos && low.find("qz-tower") == std::string::npos &&
+                   low.find("vexley") == std::string::npos;
+        };
+#ifdef _WIN32
+        const std::string home = "C:\\Users\\qzplayer\\";
+#else
+        const std::string home = "/srv/people/qzplayer/";
+#endif
+        const fs::path logs = root / "planted" / "logs";
+        fs::create_directories(logs);
+
+        // A file an older launcher wrote, with names its rules did not know: gone through at the launch.
+        const std::string before = "==== run 1 | an older launcher ====\nargs: \"" + home + "x y\"\nplatform: a line\nfrom QZ-TOWER\n";
+        Put(logs / "launcher.log", before);
+        Check(tpw::OpenLogFile(logs, firstLine, 1, argv, err) && tpw::LogRunNumber() == 2, "planted: OpenLogFile: " + err);
+        tpw::CloseLogFile();
+        std::string text = Slurp(logs / "launcher.log");
+        Check(clean(text) && StartsWith(text, "==== run 1 | an older launcher ====\nargs: \"") &&
+                  text.find("\nplatform: a line\n") != std::string::npos,
+              "an older launcher's lines are anonymized at a launch, the rest of them kept: " + text);
+        Check(text.find(std::string("\n") + tpw::kLogHiddenLine) != std::string::npos, "the run's header says that they were");
+
+        // Only the lines since then are gone through at the next launch; and the game's own process leaves the file alone.
+        const std::string marked = text;
+        Put(logs / "launcher.log", marked + "a line of " + home + "z\n");
+        const char* playArgv[] = {"game", "--play", "us", "--from-launcher", "x"};
+        Check(tpw::OpenLogFile(logs, "x", 5, playArgv, err), "planted: the game's own process");
+        tpw::CloseLogFile();
+        text = Slurp(logs / "launcher.log");
+        Check(!clean(text) && text.rfind(tpw::kLogHiddenLine) < marked.size(),
+              "the game's own process, which leaves the file's lines alone, does not say they were gone through");
+        Check(tpw::OpenLogFile(logs, "x", 1, argv, err), "planted: the next launch");
+        tpw::CloseLogFile();
+        text = Slurp(logs / "launcher.log");
+        Check(clean(text) && StartsWith(text, marked), "the next launch goes through the lines after the last mark");
+
+        // The command line: words of the player's own that no rule can know.
+        const char* ownArgv[] = {"launcher", "--type", "Pa55 word@3", "--online-server", "my.house.example", "--display",
+                                 "Qzora's TV", "--mute"};
+        const std::string header = tpw::LogHeaderLines(8, ownArgv, "x");
+        Check(header.find("\nargs: launcher --type <hidden> --online-server <hidden> --display ") != std::string::npos &&
+                  header.find("Qzora") == std::string::npos && header.find(" --mute\n") != std::string::npos,
+              "args: a typed text, an own server and an owner's name in a screen's name are left out: " + header);
+
+        // stderr: the platform's lines, the raw ones and a lone PrintLine.
+        const std::string named = home + "Music";
+        {
+            StderrTo printed(root / "stderr.txt");
+            tpw::Log("cannot open %s", named.c_str());
+            tpw::LogRawF("launcher: %s is not there", named.c_str());
+            tpw::PrintLine("log: ", named.c_str());
+            const std::string got = printed.Done();
+            Check(clean(got) && std::count(got.begin(), got.end(), '\n') == 3 && got.find("platform: cannot open ") == 0 &&
+                      got.find("Music\nlauncher: ") != std::string::npos && got.find("\nlog: ") != std::string::npos,
+                  "stderr's lines are anonymized: " + got);
+        }
+        tpw::gScrubIdentity.store(nullptr);
+        {
+            StderrTo printed(root / "stderr.txt");
+            tpw::PrintLine("a ", "/Users/someone/b");
+            Check(printed.Done() == "a /Users/someone/b\n", "with no identity (the units' tests) stderr's lines are as given");
+        }
+        tpw::gScrubIdentity.store(&Planted());
+
+#ifndef _WIN32
+        // A crash's frames.
+        {
+            void* frames[13];
+            for (int i = 0; i < 13; ++i) frames[i] = reinterpret_cast<void*>(static_cast<intptr_t>(i));
+            const int a = open((root / "frames-a").c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+            const int b = open((root / "frames-b").c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+            tpw::WriteFramesScrubbed(frames, 13, FakeFrames, a, b);
+            tpw::WriteFramesScrubbed(frames, 1, FakeFrames, -1, -1);   // nowhere to write: nothing happens
+            close(a);
+            close(b);
+            const std::string framed = Slurp(root / "frames-a");
+            Check(clean(framed) && std::count(framed.begin(), framed.end(), '\n') == 13 && framed == Slurp(root / "frames-b") &&
+                      framed.find("games/launcher(+0x0)") != std::string::npos && framed.find("\n5   ???   0x5\n") != std::string::npos &&
+                      framed.find("\n12  ") != std::string::npos,
+                  "a crash's frames: anonymized, numbered, in both places: " + framed);
+            void* real[16];
+            const int depth = backtrace(real, 16);
+            const int c = open((root / "frames-c").c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+            tpw::WriteFramesScrubbed(real, depth, backtrace_symbols_fd, c, -1);
+            close(c);
+            const std::string own = Slurp(root / "frames-c");
+            Check(depth > 0 && std::count(own.begin(), own.end(), '\n') == depth, "this program's own frames, one line each: " + own);
+        }
+#endif
+
+        // What a process printed, taken from a pipe in pieces (Windows): only whole lines go on, so no name is cut in two.
+        {
+            std::string pending, out;
+            const std::string all = "first\nopen " + home + "a\nQZ-TOWER said\nlast, no newline: " + home;
+            for (size_t at = 0; at < all.size(); at += 5) {
+                pending += all.substr(at, 5);
+                const size_t end = tpw::PrintedEnd(pending, false);
+                Check(end == 0 || pending[end - 1] == '\n', "PrintedEnd: whole lines only");
+                out += tpw::Scrub(&Planted(), pending.substr(0, end));
+                pending.erase(0, end);
+            }
+            const size_t end = tpw::PrintedEnd(pending, true);
+            Check(end == pending.size() && end > 0, "PrintedEnd: at the end, what is left");
+            out += tpw::Scrub(&Planted(), pending.substr(0, end));
+            Check(clean(out) && StartsWith(out, "first\nopen ") && out.find(" said\nlast, no newline: ") != std::string::npos,
+                  "printed output in pieces is anonymized: " + out);
+            const std::string wall = std::string(262144, 'w') + " qzpla";
+            Check(tpw::PrintedEnd(wall.substr(0, 1000), false) == 0 && tpw::PrintedEnd(wall, false) == 262145 &&
+                      tpw::PrintedEnd(std::string(262144, 'w'), false) == 262144,
+                  "PrintedEnd: a line that never ends goes on at a space");
+        }
+        tpw::gScrubIdentity.store(mine);
+    }
 
     // ---- TrimLog (a pure function)
     {
@@ -539,7 +717,8 @@ int main() {
         // ExportLogs, on what a Mac's log file holds after the game crashed and the player reopened the launcher: the
         // launcher's run that pressed Play (its exit line comes after the game's run started), the game's own run that
         // crashed, and the new launcher run; before them two old files folded in, and a line from before any header.
-        // Every byte is kept (a CR, a NUL and a high byte), and the log file stays as it was.
+        // Every byte is kept (a CR and a high byte) but a NUL, behind which a name in UTF-16 would hide, and the log file
+        // stays as it was.
         const fs::path out = root / fs::u8path("Downloads \xC3\xA9 x");
         fs::create_directories(out);
         const fs::path mac = root / fs::u8path("export logs \xC3\xA9") / "logs";
@@ -565,6 +744,7 @@ int main() {
             "play: Sim Theme Park, the US edition (us), as the game's own application\n" + std::string("binary \r\n\0\xFF end\n", 16) +
             "exit: code 0 [run 7]\nlauncher: crashed (signal 11)\nexit: crashed (signal 11) [run 8]\n";
         const std::string reopened = header(9, "10:11:00", "the launcher", "tpw_launcher") + "window: shown\n";
+        const std::string kept = tpw::Scrub(nullptr, crashed);
         const std::string whole = before + oldRun + oldGame + pressed + crashed + reopened;
         Put(macLog, whole);
         tpw::ExportProgram program;
@@ -597,8 +777,9 @@ int main() {
               "export: the lines before the first header");
         const size_t crashAt = text.find("==================== 2 of 6: run 8 ====");
         Check(crashAt != std::string::npos && text.find("program: the game (Sim Theme Park), in its own process\n", crashAt) != std::string::npos &&
-                  text.find("ended: exit: crashed (signal 11) [run 8]\n", crashAt) != std::string::npos && text.find(crashed, crashAt) != std::string::npos,
-              "export: the crashed run's section holds its header and every byte of its lines");
+                  text.find("ended: exit: crashed (signal 11) [run 8]\n", crashAt) != std::string::npos && text.find(kept, crashAt) != std::string::npos &&
+                  kept.size() + 1 == crashed.size(),
+              "export: the crashed run's section holds its header and every byte of its lines but the NUL");
         for (const std::string* part : {&before, &oldRun, &oldGame, &pressed, &reopened})
             Check(text.find(*part) != std::string::npos, "export: every run whole: " + part->substr(0, 40));
         Check(text.find("[...") == std::string::npos, "export: nothing left out");

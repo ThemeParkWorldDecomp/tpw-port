@@ -333,6 +333,122 @@ case_shells() {
     done
 }
 
+# The application bundles the launcher writes beside itself (launcher/app_bundle.h, launcher/game_app.h), with a folder
+# and a link of other names, in DIR/FOLDER: a switch must take only the launcher's own out of build-prev.
+seed_apps() { # FOLDER
+    local app
+    for app in "STP:TPW Launcher.app" "Sim Theme Park.app"; do
+        mkdir -p "$DIR/$1/$app/Contents/MacOS"
+        echo old >"$DIR/$1/$app/Contents/MacOS/program"
+    done
+    mkdir -p "$C/linked.app" "$DIR/$1/Mine.app"
+    echo kept >"$C/linked.app/file"
+    ln -s "$C/linked.app" "$DIR/$1/Theme Park World.app"
+}
+
+# build-prev has none of the launcher's bundles left, and still has its program, the other folder and the link, which
+# was not followed.
+check_no_old_apps() {
+    local app
+    for app in "STP:TPW Launcher.app" "Sim Theme Park.app"; do
+        [ ! -e "$DIR/build-prev/$app" ] || bad "build-prev still has $app, which macOS can open"
+    done
+    [ -x "$DIR/build-prev/tpw_launcher" ] || bad "the old launcher's program is gone from build-prev"
+    [ -d "$DIR/build-prev/Mine.app" ] || bad "a folder that is not the launcher's was removed from build-prev"
+    [ -L "$DIR/build-prev/Theme Park World.app" ] || bad "a link in build-prev was removed"
+    expect_eq "the folder the link names" "$(cat "$C/linked.app/file" 2>/dev/null)" kept
+}
+
+# The button of an old launcher in build-prev with others of this install open, version 0.0.3 in build and nothing newer:
+# the launcher in use may stay open, build-prev keeps its bundles while anything runs from it and loses them at the next
+# run, and with a new build waiting another open launcher is named within seconds, not after the 5 minutes a game gets.
+# Leaves DIR as it was, with 0.0.3 in build.
+old_copy_open() {
+    local app openpid='' link="$TPW_INSTALL_APPS/STP:TPW Launcher.app"
+    line="STP/TPW Launcher v0.0.3 args= cwd=$DIR"
+    note "an old launcher's button with another launcher or a game open"
+    # nothing waiting, the launcher in use open (from its bundle in build/, then as the application in Applications): a
+    # swap that waited for it would fail after 10 seconds
+    [ -L "$link/Contents/MacOS/STP-TPW-Launcher" ] || bad "there is no application in $TPW_INSTALL_APPS to test with"
+    for app in "$DIR/build/STP:TPW Launcher.app/Contents/MacOS/tpw_launcher" "$link/Contents/MacOS/STP-TPW-Launcher"; do
+        open_as "$app"
+        seen=$(launch_count "$DIR" "$line")
+        run_file "$C/o1" "$DIR/source/install.sh" --swap-and-launch --wait-pid 99999999 --dir "$DIR"
+        ok_run "$C/o1" 0.0.3
+        kill -0 "$openpid" 2>/dev/null || bad "the stand-in for $app ended too early"
+        close_it "$openpid"
+        check_build "$DIR" 0.0.3 stable
+        wait_for_count "$DIR" "$line" "$seen" || bad "the swap did not start the launcher in use"
+    done
+    # a game of the old launcher still plays: its bundle stays, and goes at the next run
+    rm "$DIR/build-prev/Theme Park World.app"
+    rmdir "$DIR/build-prev/Mine.app"
+    seed_apps build-prev
+    open_as "$DIR/build-prev/Sim Theme Park.app/Contents/MacOS/Sim Theme Park" --play us
+    run_file "$C/o2" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    ok_run "$C/o2" 0.0.3
+    [ -f "$DIR/build-prev/Sim Theme Park.app/Contents/MacOS/program" ] || bad "the bundle of a running game was removed"
+    close_it "$openpid"
+    run_file "$C/o3" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    ok_run "$C/o3" 0.0.3
+    check_no_old_apps
+    # a bundle that cannot be deleted: said, and the run goes on
+    mkdir -p "$DIR/build-prev/Sim Theme Park.app/Contents"
+    echo old >"$DIR/build-prev/Sim Theme Park.app/Contents/file"
+    chmod 555 "$DIR/build-prev/Sim Theme Park.app/Contents"
+    run_file "$C/o4" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    chmod 755 "$DIR/build-prev/Sim Theme Park.app/Contents"
+    ok_run "$C/o4" 0.0.3
+    expect_text "$C/o4" "Couldn't remove the old application"
+    # a link in place of build-prev is not followed
+    mv "$DIR/build-prev" "$C/moved-prev"
+    ln -s "$C/moved-prev" "$DIR/build-prev"
+    run_file "$C/o5" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    ok_run "$C/o5" 0.0.3
+    [ -f "$C/moved-prev/Sim Theme Park.app/Contents/file" ] || bad "the switch deleted through a link in place of build-prev"
+    rm "$DIR/build-prev"
+    mv "$C/moved-prev" "$DIR/build-prev"
+    # a new build waiting and another launcher open: said within seconds (a switch that waited on would outlast the
+    # stand-in's minute and go ahead), nothing switched, the launcher in use opened
+    cp -R "$DIR/build" "$DIR/build-next"
+    for app in "$DIR/build/STP:TPW Launcher.app/Contents/MacOS/tpw_launcher" "$DIR/build-prev/tpw_launcher" \
+        "$link/Contents/MacOS/STP-TPW-Launcher"; do
+        open_as "$app"
+        seen=$(launch_count "$DIR" "$line")
+        run_file "$C/o6" "$DIR/source/install.sh" --swap-and-launch --wait-pid 99999999 --dir "$DIR"
+        fail_run "$C/o6" 'Another STP/TPW Launcher is open. Close it and try again. Nothing was switched.'
+        close_it "$openpid"
+        [ -d "$DIR/build-next" ] || bad "the switch that was refused lost the new build"
+        expect_in "$DIR/build-prev/install-info.txt" "version=0.0.1"
+        expect_text "$DIR/switch-failed.txt" 'Another STP/TPW Launcher is open'
+        wait_for_count "$DIR" "$line" "$seen" || bad "the refused switch left the player with no launcher"
+        rm "$DIR/switch-failed.txt"
+    done
+    # another install's application of the same name, and a game's bundle outside DIR, hold nothing up
+    mkdir -p "$C/other/STP:TPW Launcher.app/Contents/MacOS"
+    cp "$link/Contents/Info.plist" "$C/other/STP:TPW Launcher.app/Contents/Info.plist"
+    ln -s "$C/other install/build/tpw_launcher" "$C/other/STP:TPW Launcher.app/Contents/MacOS/STP-TPW-Launcher"
+    open_as "$C/other/STP:TPW Launcher.app/Contents/MacOS/STP-TPW-Launcher"
+    run_file "$C/o7" "$DIR/source/install.sh" --swap-and-launch --wait-pid 99999999 --no-launch --dir "$DIR"
+    ok_run "$C/o7" 0.0.3
+    kill -0 "$openpid" 2>/dev/null || bad "the stand-in for another install's launcher ended too early"
+    close_it "$openpid"
+    [ ! -e "$DIR/build-next" ] || bad "another install's launcher held the switch up"
+    # themepark update is refused while the old launcher or the application in Applications is open
+    for app in "$DIR/build-prev/STP:TPW Launcher.app/Contents/MacOS/tpw_launcher" "$link/Contents/MacOS/STP-TPW-Launcher"; do
+        open_as "$app"
+        run_themepark "$C/o8" update --no-launch
+        close_it "$openpid"
+        [ "$RC" != 0 ] || bad "themepark update ran while $app was running"
+        expect_text "$C/o8" "themepark: the launcher is running (process $openpid)"
+    done
+    open_as "$DIR/build-prev/Sim Theme Park.app/Contents/MacOS/Sim Theme Park" --play us
+    run_themepark "$C/o9" update --no-launch
+    close_it "$openpid"
+    [ "$RC" != 0 ] || bad "themepark update ran while a game of the old launcher was running"
+    expect_text "$C/o9" "themepark: a game started from the launcher is running (process $openpid)"
+}
+
 # The launcher's Update button: --update --stage, then --swap-and-launch --wait-pid, as install.sh in source/ runs them.
 case_updater() {
     new_case updater
@@ -365,6 +481,7 @@ case_updater() {
     ok_run "$C/u3" 0.0.3
     expect_text "$C/u3" 'was built earlier and is waiting'
     failed_switch "$C/u3b" 0.0.1
+    seed_apps build
     # the swap waits for the launcher (a process of 3 seconds) to exit, and then for a game its Play started (a process
     # of 6 seconds whose command line is the game's own application in build/, launcher/game_app.h)
     sleep 3 &
@@ -380,13 +497,52 @@ case_updater() {
     wait "$gamepid" 2>/dev/null
     check_build "$DIR" 0.0.3 stable
     expect_in "$DIR/build-prev/install-info.txt" "version=0.0.1"
+    check_no_old_apps
     [ ! -e "$DIR/build-next" ] || bad "the swap left a build-next"
     [ ! -e "$DIR/switch-failed.txt" ] || bad "the swap left the reason of the failed one"
     wait_for_count "$DIR" "STP/TPW Launcher v0.0.3 args= cwd=$DIR" 0 || bad "the swap did not start the new launcher"
     check_new_shell "$DIR" 0.0.3
-    # nothing waiting: the swap only starts the launcher in use
-    run_file "$C/u5" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    # the button of an old launcher opened from build-prev, as an older installer left it, with build the newest: the
+    # stage finds nothing to build and leaves the bundle it runs from, then the swap waits for it, clears the bundles
+    # and starts the launcher in use
+    rm "$DIR/build-prev/Theme Park World.app"
+    rmdir "$DIR/build-prev/Mine.app"
+    seed_apps build-prev
+    run_file "$C/u5" "$DIR/source/install.sh" --update --stage --dir "$DIR"
     ok_run "$C/u5" 0.0.3
+    [ ! -e "$DIR/build-next" ] || bad "a stage with nothing new left a build-next"
+    [ -d "$DIR/build-prev/STP:TPW Launcher.app" ] || bad "the stage removed the bundle of the launcher that asked for it"
+    seen=$(launch_count "$DIR" "STP/TPW Launcher v0.0.3 args= cwd=$DIR")
+    bash -c 'exec -a "$1" sleep 3' bash "$DIR/build-prev/STP:TPW Launcher.app/Contents/MacOS/tpw_launcher" &
+    waitpid=$!
+    run_file "$C/u5b" "$DIR/source/install.sh" --swap-and-launch --wait-pid "$waitpid" --dir "$DIR"
+    ok_run "$C/u5b" 0.0.3
+    kill -0 "$waitpid" 2>/dev/null && bad "the swap did not wait for the old launcher"
+    wait "$waitpid" 2>/dev/null
+    check_no_old_apps
+    check_build "$DIR" 0.0.3 stable
+    wait_for_count "$DIR" "STP/TPW Launcher v0.0.3 args= cwd=$DIR" "$seen" || bad "the swap did not start the launcher in use"
+    # the install line again, with nothing new, clears them too
+    rm "$DIR/build-prev/Theme Park World.app"
+    rmdir "$DIR/build-prev/Mine.app"
+    seed_apps build-prev
+    run_line "$C/u5c" --no-launch
+    ok_run "$C/u5c" 0.0.3
+    expect_text "$C/u5c" 'Already up to date: version 0.0.3.'
+    check_no_old_apps
+    # nothing waiting: the swap only starts the launcher in use
+    run_file "$C/u5d" "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR"
+    ok_run "$C/u5d" 0.0.3
+    old_copy_open
+    # a test that names no applications folder: the application goes in the test's own home, not in /Applications. Only on
+    # a CI runner: were install.sh ever to lose that guard, this would replace the launcher of the Mac it runs on
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        note "TPW_INSTALL_HOME without TPW_INSTALL_APPS: the application in the test's own home"
+        (unset TPW_INSTALL_APPS && sh "$DIR/source/install.sh" --swap-and-launch --no-launch --dir "$DIR") >"$C/u5e" 2>&1 </dev/null
+        expect_text "$C/u5e" "STP/TPW Launcher is in $H/Applications"
+        [ -L "$H/Applications/STP:TPW Launcher.app/Contents/MacOS/STP-TPW-Launcher" ] || bad "no application in the test's own home"
+        rm -rf "$H/Applications/STP:TPW Launcher.app"
+    fi
     # an update never touches the PATH line, the data or the profile
     cmp -s "$C/zprofile-before" "$H/.zprofile" || bad "the updater changed ~/.zprofile"
     snap "$DATA" >"$C/data-after.txt"
@@ -398,8 +554,15 @@ case_updater() {
     fail_run "$C/u6" 'The source folder has changes of its own'
     check_build "$DIR" 0.0.3 stable
     git -C "$DIR/source" checkout -q -- Makefile
-    run_file "$C/u7" "$DIR/source/install.sh" --update --dir "$DIR" --no-launch
+    run_file "$C/u7" "$DIR/source/install.sh" --update --stage --dir "$DIR"
     ok_run "$C/u7" 0.0.4
+    # a game the old launcher in build-prev started: the switch deletes that folder, so it waits for the game
+    OPEN_FOR=4 open_as "$DIR/build-prev/Sim Theme Park.app/Contents/MacOS/Sim Theme Park"
+    gamepid=$openpid
+    run_file "$C/u7b" "$DIR/source/install.sh" --swap-and-launch --wait-pid 99999999 --no-launch --dir "$DIR"
+    ok_run "$C/u7b" 0.0.4
+    kill -0 "$gamepid" 2>/dev/null && bad "the swap deleted build-prev while a game ran from it"
+    wait "$gamepid" 2>/dev/null
     check_build "$DIR" 0.0.4 stable
     # themepark update, typed in a new window: the same --update, run by the command from source/ in the foreground
     fake_release 0.0.5
@@ -578,6 +741,7 @@ case_real() {
     git -C "$C/release-repo" tag -l | while read -r t; do git -C "$C/release-repo" tag -d "$t" >/dev/null; done
     printf '%s\n' "$version" >"$C/release-repo/launcher/VERSION.txt"
     git -C "$C/release-repo" add launcher/VERSION.txt
+    hooks_on "$C/release-repo"
     git -C "$C/release-repo" -c user.name=ci -c user.email=ci@example.invalid -c commit.gpgsign=false commit -q -m "Release $version"
     git -C "$C/release-repo" tag "v$version"
     # The submodules' addresses are relative (../tpw-decomp), so they resolve beside the release repository: bare copies

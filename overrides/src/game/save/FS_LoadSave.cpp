@@ -70,7 +70,9 @@ int32_t CFSLoadSave::LoadInternal(const TbDynamicStringTemplate<char16_t>& name,
     UniStringToString(narrow, path);
     // TPW_PORT_FIX heldpark CFSLoadSave::LoadInternal | Mac: a park that needs rides the game has not got is not loaded, and nothing says so | Port: the error dialog says which rides it needs; the park the player is in goes on, as on the Mac | Why: the player knew no reason the load did nothing
     const int32_t loaded = gSaveLoad.Load(narrow.mData, nullptr, CSaveLoad::kLoadPark);
-    if (loaded == 0 && PortMissingRides()) PortTellMissingRides(2, false);
+    // (a park refused for its list of things, thinglist, was already taking the place of the one the player is in, so that one is left
+    // as a held park is: nothing is saved over either)
+    if (loaded == 0 && PortMissingRides()) PortTellMissingRides(2, gPortBadThingList);
     return loaded;
 }
 

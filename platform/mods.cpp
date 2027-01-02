@@ -5,12 +5,16 @@
 #include "CheatMenu.h"
 #include "EntertainerSecondActs.h"
 #include "GuestInspector.h"
+#include "LargeCrowds.h"
 #include "PatrolManager.h"
 #include "Ps1PickRotation.h"
 #include "Ps1SaveRepair.h"
 #include "Ps2Characters.h"
 #include "QuickFireStaff.h"
 #include "RideBadges.h"
+#include "SavedCapacities.h"
+#include "ServiceCounter.h"
+#include "SideshowEnjoyment.h"
 #include "StaffHiring.h"
 #include "ThingReceivers.h"
 #include "TpiWorlds.h"
@@ -39,6 +43,10 @@ void Apply(const Hooks& hooks) {
     gModGuestInspector = hooks.guestInspector;
     gModCheatMenu = hooks.cheatMenu;
     gModPatrolManager = hooks.patrolManager;
+    gModSideshowEnjoyment = hooks.sideshowEnjoyment;
+    gModLargeCrowds = hooks.largeCrowds;
+    gModRefreshSavedCapacities = hooks.refreshSavedCapacities;
+    gModLiveServiceCounter = hooks.liveServiceCounter;
 }
 
 }  // namespace tpw::mods

@@ -275,6 +275,16 @@ void ProgramFolders() {
           "the installer's application: its program's link resolved to build/tpw_launcher gives build/, not /Applications/");
     Check(ProgramFolderOf(build + "STP:TPW Launcher.app/Contents/Resources/", build + "STP:TPW Launcher.app/Contents/MacOS/tpw_launcher") == build,
           "the bundle beside the program (the themepark command): the folder holding the .app");
+    Check(ProgramFolderOf(dir + "build-prev/STP:TPW Launcher.app/Contents/Resources/", dir + "build-prev/STP:TPW Launcher.app/Contents/MacOS/tpw_launcher") == dir + "build-prev/",
+          "an old bundle moved to build-prev at a switch: build-prev, which the update knows (ui/updater.h FindInstall)");
+    for (const bool us : {true, false})
+        for (const char* folder : {"build/", "build-prev/"}) {
+            const std::string app = dir + folder + GameBundleName(us);
+            Check(ProgramFolderOf(app + "/Contents/Resources/", app + "/Contents/MacOS/" + GameAppName(us)) == dir + folder,
+                  "a game's bundle: the folder holding it, " + app);
+        }
+    Check(ProgramFolderOf(dir + "build-prev/", dir + "build-prev/tpw_launcher") == dir + "build-prev/",
+          "the bare program in build-prev: its own folder");
     Check(ProgramFolderOf(build, build + "tpw_launcher") == build, "the bare program: its own folder");
     Check(ProgramFolderOf(build + "STP:TPW Launcher.app/Contents/Resources/", "") == build,
           "no program path: SDL's answer, inside a bundle the folder holding the .app");

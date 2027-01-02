@@ -91,13 +91,13 @@
 #include "Ps1SaveRepair.h"
 #include "Ps2Characters.h"
 #include "RideBadges.h"
+#include "SavedMods.h"
+#include "TpiGateFlow.h"
 #endif
 #ifdef _WIN32
 #include "host_win.h"
 #endif
-#ifdef __linux__
-#include "host_linux.h"
-#endif
+#include "divide.h"
 #if defined(__APPLE__)
 #include "fill_notch.h"
 #endif
@@ -110,6 +110,7 @@
 #include "ui_main.h"
 #include "ui_mainmenu.h"
 #include "ui/backend.h"
+#include "ui/held_park.h"
 #include "ui/texts.h"
 #include "ui/theme.h"
 #include "ui/updater.h"
@@ -346,7 +347,7 @@ void LogExitAtExit() {
 void CrashWrite(const char* text, int length) {
     if (length <= 0) return;
     const int fd = tpw::LogFileDescriptor();
-    if (fd < 0 || !tpw::gStderrIsLogFile.load()) (void)!write(2, text, static_cast<size_t>(length));
+    if (fd < 0 || !tpw::gStderrIsLogFile.load()) tpw::WriteScrubbed(2, text, static_cast<size_t>(length));
     if (fd >= 0) tpw::WriteScrubbed(fd, text, static_cast<size_t>(length));
 }
 
@@ -386,8 +387,7 @@ void OnCrash(int signal) {
     {
         static void* frames[48];
         const int depth = CrashBacktrace(frames, 48);
-        WriteCrashFrames(frames, depth, 2);
-        if (fd >= 0) WriteCrashFrames(frames, depth, fd);
+        tpw::WriteFramesScrubbed(frames, depth, WriteCrashFrames, 2, fd);
     }
 #endif
     if (fd >= 0) {
@@ -558,7 +558,7 @@ void Usage(const char* program) {
                  "Every run's log is also written to logs/launcher.log in the data folder, one file that each run adds to\n"
                  "(the newest %zu MB are kept), under a header with the run's number, the launcher's version, the system\n"
                  "and the hardware: a bug report attaches the file that the About box's Export logs saves\n",
-                 program, tpw::kLogKeepBytes / 1000000);
+                 std::filesystem::u8path(program).filename().u8string().c_str(), tpw::kLogKeepBytes / 1000000);
 }
 
 // The options that take a value (main's loop), so the early look below skips their values.
@@ -581,6 +581,14 @@ std::string IconDataFolder(const std::string& dataDir) {
     return pref.empty() ? pref : tpw::assets::ResolveDataRoot(pref);
 }
 
+// A line on the player's own screen, with the log's rules (platform/log_scrub.h): what --check-updates and --write-icon say
+// is pasted into bug reports too, and names the install folder.
+void Say(std::FILE* to, const std::string& line) {
+    tpw::EnsureScrubIdentity();
+    const std::string shown = tpw::Scrub(tpw::gScrubIdentity.load(), line) + "\n";
+    std::fwrite(shown.data(), 1, shown.size(), to);
+}
+
 // --version and --help answer before the log file is opened (no file for them): the exit code, or -1 to run. `dataDir`
 // gets --data's value, where the log file goes.
 int EarlyOptions(int argc, char** argv, std::string& dataDir) {
@@ -600,18 +608,23 @@ int EarlyOptions(int argc, char** argv, std::string& dataDir) {
                 tpw::ui::update::DescribeCurrent(tpw::ui::kLauncherVersion, tpw::launcher::ProgramFolder());
             std::printf("%s (build: %s)\nasks: the newest release, then the online server's address\n",
                         tpw::ui::kProductNameWithVersion, TPW_LAUNCHER_BUILD);
-            if (current.install.Found()) std::printf("installed by the install script in %s\n", current.install.dir.c_str());
+            if (current.install.Found()) Say(stdout, "installed by the install script in " + current.install.dir);
+            if (current.image.appImage)
+                Say(stdout, "the AppImage " + current.image.file +
+                                (current.image.canUpdate ? ", which Update and Relaunch replaces" : ", which cannot be replaced: ") +
+                                current.image.why);
             const auto start = std::chrono::steady_clock::now();
             const tpw::ui::update::Answer answer = tpw::ui::update::Check(current, tpw::ui::update::Questions());
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-            if (!answer.answered) std::printf("answer: none (%s) after %.1f s\n", answer.why.c_str(), seconds);
+            char after[40];
+            std::snprintf(after, sizeof after, "after %.1f s", seconds);
+            if (!answer.answered) Say(stdout, "answer: none (" + answer.why + ") " + after);
             else if (answer.found.empty()) std::printf("answer: up to date, after %.1f s\n", seconds);
             else std::printf("answer: %s is out, after %.1f s\n", answer.found.c_str(), seconds);
             if (answer.answered) {   // then the online server's address, as the window's check asks it (nothing is kept)
                 const tpw::net::OnlinePointer pointer = tpw::net::OnlineServerPointer();
                 if (pointer.ok) std::printf("online server: %s (tpw-port's online.txt)\n", pointer.server.c_str());
-                else std::printf("online server: online.txt not used (%s); built-in %s\n", pointer.why.c_str(),
-                                 tpw::net::kOnlineServerBuiltIn);
+                else Say(stdout, "online server: online.txt not used (" + pointer.why + "); built-in " + tpw::net::kOnlineServerBuiltIn);
             }
             return 0;
         }
@@ -624,10 +637,10 @@ int EarlyOptions(int argc, char** argv, std::string& dataDir) {
     if (!writeIcon.empty()) {   // the icon as a PNG or a .ico, for the install script (app_icon.h WriteAppIcon)
         std::string what, err;
         if (!tpw::launcher::WriteAppIcon(IconDataFolder(dataDir), writeIcon, what, err)) {
-            std::fprintf(stderr, "launcher: --write-icon: %s\n", err.c_str());
+            Say(stderr, "launcher: --write-icon: " + err);
             return 1;
         }
-        std::printf("%s: %s\n", writeIcon.c_str(), what.c_str());
+        Say(stdout, writeIcon + ": " + what);
         return 0;
     }
     return -1;
@@ -669,14 +682,14 @@ void OpenLog(int argc, char** argv, const std::string& dataDir) {
         why = std::string("no per-user folder: ") + SDL_GetError();
     }
     if (!folder.empty() && tpw::OpenLogFile(folder, firstLine, argc, argv, why)) {
-        std::fprintf(stderr, "log: %s\n", tpw::LogFilePath().c_str());
+        tpw::PrintLine("log: ", tpw::LogFilePath().c_str());
         return;
     }
     std::error_code ec;
     const std::filesystem::path temp = std::filesystem::temp_directory_path(ec) / tpw::ui::kDataFolderName / "logs";
     std::string tempWhy;
     if (!ec && tpw::OpenLogFile(temp, firstLine, argc, argv, tempWhy)) {
-        std::fprintf(stderr, "log: %s\n", tpw::LogFilePath().c_str());
+        tpw::PrintLine("log: ", tpw::LogFilePath().c_str());
         tpw::LogRawF("launcher: the log file is in the temporary folder: the data folder's logs/ cannot be used (%s)",
                      why.c_str());
         return;
@@ -815,6 +828,44 @@ std::string ModLockedText(const tpw::mods::Mod& mod) {
 #endif
 
 #ifdef TPW_PORT_FIX
+// The mods as a saved park's record knows them (include/SavedMods.h): each one's numbers in the list of tpw-mods
+// (NUMBERS.md) and whether it is on, which `on` says.
+void TellSavedMods(const tpw::ui::ImporterBackend& backend, const std::vector<const tpw::mods::Mod*>& on) {
+    savedmods::gMods.clear();
+    for (const tpw::mods::Mod& mod : tpw::mods::Catalog()) {
+        savedmods::Mod known;
+        known.id = mod.id;
+        known.name = mod.name;
+        known.version = mod.version;
+        known.level = static_cast<uint8_t>(mod.saves);
+        known.state = std::find(on.begin(), on.end(), &mod) != on.end() ? savedmods::State::kOn
+                      : ModContentReady(backend, mod)                   ? savedmods::State::kOff
+                                                                        : savedmods::State::kNoFiles;
+        for (const tpw::mods::NumberClaim& claim : tpw::mods::Numbers())
+            if (claim.owner == mod.id) known.numbers.push_back({claim.kind == tpw::mods::NumberKind::kType, claim.first, claim.last});
+        if (mod.content == "tpi") known.inPark = [] { return tpw::TpiWorldInPlay(); };
+        savedmods::gMods.push_back(known);
+    }
+    savedmods::gModsKnown = true;
+}
+
+// A refused park's mods, noted in launcher.ini for the launcher's offer (held_park.h). A park refused for other things
+// leaves the note of an earlier one as it is.
+std::string gHeldParkPrefPath;
+void NoteHeldPark(const savedmods::Refused& refused) {
+    tpw::launcher::HeldPark park;
+    for (const savedmods::Missing& mod : refused.mods) {
+        if (mod.state == savedmods::State::kNotHere) park.absent.push_back(mod.name);
+        else park.mods.push_back(mod.id);
+    }
+    park.goldRides = refused.goldRides;
+    park.others = refused.others;
+    if (park.Empty()) return;
+    std::string err;
+    if (!tpw::ui::ImporterBackend::SaveIniExtra(gHeldParkPrefPath, tpw::launcher::kHeldParkKey, tpw::launcher::HeldParkValue(park), err))
+        tpw::Log("mods: cannot note the refused park for the launcher: %s", err.c_str());
+}
+
 // tpw-port #125's two switches for a driver the Mac's does not behave like (PortGroundPad.h, PortGlErrors.h): set by hand
 // in launcher.ini or the environment, never in the launcher's Settings, read once at the start of a game. The environment
 // wins over launcher.ini.
@@ -1169,6 +1220,9 @@ int ChooseFromDataFolder(tpw::Config& config, std::filesystem::path& packs,
             return shown;
         };
 #ifdef TPW_PORT_FIX
+        static_assert(static_cast<int>(tpw::ui::ModSaves::kPermanent) == static_cast<int>(tpw::mods::SaveLevel::kPermanent) &&
+                          static_cast<int>(tpw::ui::ModSaves::kNeedsMod) == static_cast<int>(tpw::mods::SaveLevel::kNeedsMod),
+                      "the window's levels are the catalog's, in its order");
         // The header's Mods button: the build's mods (platform/mods.h's catalog, none in a build without a mods folder).
         placement.mods = true;
         placement.modsReader = [&backend] {
@@ -1185,7 +1239,7 @@ int ChooseFromDataFolder(tpw::Config& config, std::filesystem::path& packs,
                 row.editions[0] = (mod.editions & tpw::mods::kUs) != 0;
                 row.editions[1] = (mod.editions & tpw::mods::kEuropean) != 0;
                 row.editions[2] = (mod.editions & tpw::mods::kGold) != 0;
-                row.changesSaves = mod.changesSaves;
+                row.saves = static_cast<tpw::ui::ModSaves>(mod.saves);
                 row.conflicts = mod.conflicts;
                 row.content = mod.content;
                 // A content mod's rides (or the Theme Park Inc worlds), read once: the Game data box names them, and the
@@ -1554,6 +1608,16 @@ int ChooseFromDataFolder(tpw::Config& config, std::filesystem::path& packs,
         for (const tpw::mods::Mod& mod : tpw::mods::Catalog())
             if (!mod.content.empty() && mod.content != "ps2") known.push_back({mod.name, ModContentFolder(backend, mod)});
         tpw::KnowContentMods(known);
+        // And the number list's owners: the build's mods by their names, those still to come by the list's.
+        std::vector<tpw::RideNumberOwner> owners;
+        for (const tpw::mods::NumberClaim& claim : tpw::mods::Numbers()) {
+            if (claim.owner == "original") continue;
+            tpw::RideNumberOwner owner{claim.kind == tpw::mods::NumberKind::kType, claim.first, claim.last, claim.name, false};
+            for (const tpw::mods::Mod& mod : tpw::mods::Catalog())
+                if (mod.id == claim.owner) owner.name = mod.name, owner.here = true;
+            owners.push_back(owner);
+        }
+        tpw::KnowRideNumberOwners(owners);
         for (const tpw::mods::Mod& mod : tpw::mods::Catalog()) {
             if (backend.Setting(tpw::mods::Key(mod)) != "1") continue;
             if (!ModContentReady(backend, mod)) {
@@ -1593,6 +1657,9 @@ int ChooseFromDataFolder(tpw::Config& config, std::filesystem::path& packs,
             line += (line.empty() ? "" : ", ") + mod.id + " " + mod.version;
         }
         tpw::mods::Apply(hooks);
+        TellSavedMods(backend, on);
+        gHeldParkPrefPath = backend.PrefPath();
+        savedmods::gTellRefused = NoteHeldPark;
         // The PS2's models (include/Ps2Characters.h), read from the data folder with their mod on.
         Ps2InstallRuntime();
         gPs2CharactersRoot = gModPs2Characters ? ps2Content.u8string() : std::string();
@@ -1831,11 +1898,11 @@ void tpw_stub_called(const char* name, bool platform, bool first) {
 namespace {
 int LauncherMain(int argc, char** argv) {
     tpw::EnsureScrubIdentity();   // before anything is logged: the log files never hold the player's name (platform/log_scrub.h)
+    tpw::DivideLikeTheMac();      // x86 (Windows, Linux, the Intel Mac) traps what the Mac's own processors divide (divide.h)
     // a trap (a hardened library check), an illegal instruction and an abort (a failed stack check is a silent one) get
     // the backtrace too
 #ifdef _WIN32
     for (int crash : {SIGSEGV, SIGILL, SIGABRT}) std::signal(crash, OnCrash);   // Windows has no SIGBUS or SIGTRAP
-    tpw::win32::DivideLikeTheMac();        // x86 traps what the Mac divides (host_win.h)
     tpw::win32::RecordFatalExceptions();   // for the crash report (OnCrash)
     // Started from Explorer (a Windows app has no console): what the process prints goes into the log file too, which
     // main opened before this; the game's own process, which the launcher starts with no standard streams then
@@ -1854,9 +1921,6 @@ int LauncherMain(int argc, char** argv) {
         sigemptyset(&action.sa_mask);
         sigaction(crash, &action, nullptr);
     }
-#ifdef __linux__
-    tpw::host_linux::DivideLikeTheMac();   // x86 traps what the Mac divides (host_linux.h)
-#endif
 #endif
     // Before the arguments are read and before anything uses SDL: too late once the application exists (window_state.h).
     if (const char* note = tpw::launcher::IgnoreSavedWindowState()) tpw::Log("%s", note);
@@ -2013,7 +2077,7 @@ int LauncherMain(int argc, char** argv) {
             const char* spec = value();
             int32_t x = 0, y = 0, pass = 0;
             if (std::sscanf(spec, "%d,%d@%d", &x, &y, &pass) != 3 || pass < 1) {
-                std::fprintf(stderr, "launcher: %s wants X,Y@N (game pixel and pass number from 1): %s\n", arg.c_str(), spec);
+                tpw::LogRawF("launcher: %s wants X,Y@N (game pixel and pass number from 1): %s\n", arg.c_str(), spec);
                 return 2;
             }
             if (arg == "--move") config.moves.push_back({pass, x, y});
@@ -2029,7 +2093,7 @@ int LauncherMain(int argc, char** argv) {
             key.down = down;
             key.up = arg == "--key" ? down + 1 : up;
             if (key.scancode == 0 || down < 1 || (arg == "--key" ? read != 1 : read != 2 || up <= down)) {
-                std::fprintf(stderr, "launcher: %s wants NAME@N%s (esc, return, space, tab, cmd, ctrl, shift, option or an SDL key name): %s\n",
+                tpw::LogRawF("launcher: %s wants NAME@N%s (esc, return, space, tab, cmd, ctrl, shift, option or an SDL key name): %s\n",
                              arg.c_str(), arg == "--key" ? "" : "-M", spec.c_str());
                 return 2;
             }
@@ -2100,7 +2164,7 @@ int LauncherMain(int argc, char** argv) {
             const size_t at = spec.rfind('@');
             tpw::Config::ScriptedTyping typing{};
             if (at == std::string::npos || (typing.pass = std::atoi(spec.c_str() + at + 1)) < 1) {
-                tpw::LogRawF("launcher: --type wants TEXT@N (the text and the pass number from 1): %s\n", spec.c_str());
+                tpw::LogRawF("launcher: --type wants TEXT@N (the text and the pass number from 1)\n");
                 return 2;
             }
             const std::string raw = spec.substr(0, at);
@@ -2227,6 +2291,9 @@ int LauncherMain(int argc, char** argv) {
     const tpw::ui::OnlineServerChoice server =
         tpw::ui::ChooseOnlineServer(gOnlineServer, gOnlineServerSetting, gOnlineServerFound);
     for (const std::string& line : server.skipped) tpw::Log("online: %s; not used", line.c_str());
+    // A server of the player's own can be their home's address: not in the log.
+    if (server.Named() && server.host != tpw::net::kOnlineServerBuiltIn && server.host != gOnlineServerFound)
+        tpw::HideInLog(server.host, "<own server>");
     tpw::online::boss::SetServer(server.host);
     tpw::Log("online: the online server is %s, from %s (the ports are online.sam's)", server.host.c_str(),
              server.Describe());
@@ -2458,5 +2525,10 @@ int main(int argc, char** argv) {
     const int code = LauncherMain(argc, argv);
     LogExit(code);
     if (gReopenLauncher) ReopenLauncher(argc, argv);
+    // "Update and Relaunch" of an AppImage: the new one is started and watched from here, with the window gone.
+    namespace appimage = tpw::ui::appimage;
+    if (appimage::Relaunch next; appimage::TakeRelaunch(next))
+        appimage::Finish(next, appimage::KeptArguments(argc, argv), appimage::ProcessStarter(next.place),
+                         [](const std::string& line) { tpw::Log("%s", line.c_str()); });
     return code;
 }

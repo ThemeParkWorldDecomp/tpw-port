@@ -1,6 +1,8 @@
 // updater.cpp: the update check and the Update button (updater.h).
 #include "updater.h"
 
+#include <SDL3/SDL_stdinc.h>
+
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +21,13 @@ bool Number(const std::string& s, long& out) {
     out = std::atol(s.c_str());
     return true;
 }
+
+// The launcher's program in a build folder.
+#ifdef _WIN32
+constexpr const char* kLauncherFile = "tpw_launcher.exe";
+#else
+constexpr const char* kLauncherFile = "tpw_launcher";
+#endif
 
 std::string FirstLine(const std::filesystem::path& file) {
     std::ifstream in(file);
@@ -66,7 +75,8 @@ Install FindInstall(const std::string& exeDir) {
     if (exeDir.empty()) return install;
     fs::path build = fs::u8path(exeDir);
     if (!build.has_filename()) build = build.parent_path();   // SDL_GetBasePath ends with a separator
-    if (build.filename() != "build") return install;
+    const bool previous = build.filename() == "build-prev";   // an old launcher opened again after a switch
+    if (build.filename() != "build" && !previous) return install;
     const fs::path dir = build.parent_path();
     const std::string channel = FirstLine(dir / "channel.txt");
     if (channel != "stable" && channel != "dev") return install;
@@ -78,7 +88,24 @@ Install FindInstall(const std::string& exeDir) {
     std::error_code ec;
     if (!fs::is_regular_file(dir / "source" / script, ec)) return install;
     install.dir = PathText(dir);
+    install.previous = previous;
     return install;
+}
+
+std::string BuildVersion(const Install& install) {
+    if (!install.Found()) return std::string();
+    const std::filesystem::path build = std::filesystem::u8path(install.dir) / "build";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(build / kLauncherFile, ec)) return std::string();
+    std::ifstream in(build / "install-info.txt");
+    const std::string key = "version=";
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(key, 0) != 0) continue;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        return line.substr(key.size());
+    }
+    return std::string();
 }
 
 std::vector<std::string> StageCommand(const Install& install) {
@@ -142,10 +169,33 @@ bool ParseResult(const std::string& line, bool& ok, std::string& rest) {
     return true;
 }
 
+FlatpakCopy FindFlatpak(const std::string& id, const std::string& home) {
+    FlatpakCopy flatpak;
+    if (id != kFlatpakId) return flatpak;
+    flatpak.app = id;
+    if (home.empty()) return flatpak;
+    std::ifstream in(std::filesystem::u8path(home) / ".local" / "bin" / "themepark");
+    std::string line;
+    for (int n = 0; n < 5 && std::getline(in, line); ++n)   // its second line (install.sh's FLATPAK_MARK)
+        if (line == "# tpw-port installer: the Flatpak's themepark command") flatpak.command = true;
+    return flatpak;
+}
+
+ByHand FlatpakByHand(const FlatpakCopy& flatpak) {
+    if (flatpak.command) return {"To update, open a terminal and type: themepark update", false};
+    return {"To update, download the new Flatpak from the release page", true};
+}
+
 Current DescribeCurrent(const std::string& version, const std::string& exeDir) {
     Current current;
     current.version = version;
     current.install = FindInstall(exeDir);
+#ifdef __linux__
+    const char *id = std::getenv("FLATPAK_ID"), *home = std::getenv("HOME");
+    current.flatpak = FindFlatpak(id != nullptr ? id : "", home != nullptr ? home : "");
+#endif
+    // The Flatpak first: what is asked of an AppImage is never asked inside one.
+    if (!current.install.Found() && !current.flatpak.Found()) current.image = appimage::FindOwnPlace(exeDir);
     return current;
 }
 
@@ -154,8 +204,16 @@ Answer Check(const Current& current, const Questions& questions, const net::Limi
     const net::Release release = questions.latestRelease(limits);
     answer.answered = release.answered;
     answer.why = release.why;
+    answer.noTool = release.noTool;
     if (release.answered && Newer(release.version, current.version)) answer.found = release.version;
     return answer;
+}
+
+void DropSourceSettings() {
+#ifndef TPW_UPDATE_TEST_HOOKS
+    for (const char* name : {"TPW_INSTALL_REPO", "TPW_INSTALL_STUB", "TPW_INSTALL_STUB_VERSION"})
+        SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), name);
+#endif
 }
 
 }  // namespace update
@@ -179,7 +237,7 @@ OnlineServerChoice ChooseOnlineServer(const std::string& option, const std::stri
             choice.from = OnlineServerChoice::From::Option;
             return choice;
         }
-        choice.skipped.push_back("--online-server \"" + option.substr(0, 60) + "\" is not a host (" + why + ")");
+        choice.skipped.push_back("--online-server's value is not a host (" + why + ")");
     }
     if (!setting.empty()) {
         if (net::ValidHost(setting, &why)) {
@@ -187,8 +245,7 @@ OnlineServerChoice ChooseOnlineServer(const std::string& option, const std::stri
             choice.from = OnlineServerChoice::From::Setting;
             return choice;
         }
-        choice.skipped.push_back("launcher.ini's online_server \"" + setting.substr(0, 60) + "\" is not a host (" + why +
-                                 ")");
+        choice.skipped.push_back("launcher.ini's online_server is not a host (" + why + ")");
     }
     if (!found.empty()) {
         if (net::ValidHost(found, &why)) {
@@ -219,11 +276,19 @@ Updater::Updater(ImportBackend& settings, update::Current current, void (*log)(c
     const std::string found = settings_.Setting(kUpdateFoundKey);
     if (Usable(found)) found_ = found;
     switchFailure_ = update::TakeSwitchFailure(current_.install);
+    const std::string putBack = appimage::TakeFailure();
+    if (switchFailure_.empty()) switchFailure_ = putBack;
+    update::DropSourceSettings();
+    if (current_.flatpak.Found()) current_.image = {};   // a Flatpak never takes the AppImage's way
+    if (current_.image.appImage)
+        Log("update: this is the AppImage " + current_.image.file +
+            (current_.image.canUpdate ? "" : ", which cannot be replaced: " + current_.image.why));
 }
 
 Updater::~Updater() {
     cancel_ = true;
     if (worker_.joinable()) worker_.join();
+    if (image_ && image_->ready && !switching_) appimage::Discard(current_.image, *image_);   // closed before the relaunch
 }
 
 void Updater::Log(const std::string& line) {
@@ -314,9 +379,31 @@ void Updater::StartupCheck(long long now) {
     });
 }
 
+// The worker's part of an AppImage's update.
+void Updater::StageImage(const std::string& release) {
+    appimage::Stage(current_.image, current_.version, release, hooks_.image, &cancel_,
+                    [this](int step, const char* words) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        step_ = step;
+                        steps_ = appimage::kSteps;
+                        stepWords_ = words;
+                        lines_.push_back("update: step " + std::to_string(step) + ": " + words);
+                    },
+                    *image_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    lines_.insert(lines_.end(), image_->log.begin(), image_->log.end());
+    image_->log.clear();
+    staged_ = image_->ready;
+    stageVersion_ = image_->version;
+    stageFailure_ = image_->failure;
+    done_ = true;
+}
+
 void Updater::Update() {
-    if (!ScriptInstall() || Moving() || phase_ == Phase::Checking) return;
-    Log("update: Update and Relaunch pressed: asking GitHub again, then " + update::StageCommand(current_.install)[1]);
+    if (!UpdatesItself() || Moving() || phase_ == Phase::Checking) return;
+    Log("update: Update and Relaunch pressed: asking GitHub again, then " +
+        (ScriptInstall() ? update::StageCommand(current_.install)[1] : "replacing " + current_.image.file));
+    if (!ScriptInstall()) image_ = std::make_shared<appimage::Update>();
     Begin(Phase::Probing, [this] {
         net::Limits limits;
         limits.cancel = &cancel_;
@@ -326,6 +413,25 @@ void Updater::Update() {
             std::lock_guard<std::mutex> lock(mutex_);
             answer_ = answer;
             if (!stage) {
+                done_ = true;
+                return;
+            }
+        }
+        if (!ScriptInstall()) return StageImage(answer.found);
+        const std::filesystem::path next = std::filesystem::u8path(current_.install.dir) / "build-next";
+        const std::string waiting = (next / update::kLauncherFile).u8string();
+        if (current_.install.previous && !hooks_.exists(waiting)) {
+            // This launcher is the old one in build-prev, and DIR/build may be past the release already: that release
+            // itself, or a dev build after it, which the release would take the player back from. Nothing to stage then:
+            // the switch finds nothing waiting and opens DIR/build once this one has quit.
+            const std::string build = update::BuildVersion(current_.install);
+            update::Version parsed;
+            if (update::ParseVersion(build, parsed) && !update::Newer(answer.found, build)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                staged_ = true;
+                stageVersion_ = build;
+                lines_.push_back("update: this is the launcher from before the last switch (build-prev); build has " + build +
+                                 " already, so nothing is built");
                 done_ = true;
                 return;
             }
@@ -355,15 +461,15 @@ void Updater::Update() {
         const proc::Result run = hooks_.run(options);
         std::lock_guard<std::mutex> lock(mutex_);
         if (run.Ok() && sawResult && ok) {
-            const std::filesystem::path next = std::filesystem::u8path(current_.install.dir) / "build-next";
-#ifdef _WIN32
-            const std::string launcher = (next / "tpw_launcher.exe").u8string();
-#else
-            const std::string launcher = (next / "tpw_launcher").u8string();
-#endif
-            if (hooks_.exists(launcher)) {
+            if (hooks_.exists(waiting)) {
                 staged_ = true;
                 stageVersion_ = rest;
+            } else if (current_.install.previous) {
+                // DIR/build is the newest already, and this launcher is the old one in build-prev: the switch finds
+                // nothing waiting and opens DIR/build once this one has quit.
+                staged_ = true;
+                stageVersion_ = rest;
+                lines_.push_back("update: this is the launcher from before the last switch (build-prev); build has the newest");
             } else {
                 alreadyCurrent_ = true;   // the script found this launcher current and built nothing
             }
@@ -404,10 +510,20 @@ void Updater::Poll() {
     if (!answer.answered) {
         // No internet, GitHub down, a rate limit or junk: nothing is said, and the next launch asks again.
         offline_ = true;
+        noTool_ = answer.noTool;
+        if (noTool_ && settings_.Setting(kUpdateNoToolKey) != "1") {
+            std::string err;
+            settings_.SaveSetting(kUpdateNoToolKey, "1", err);
+            notice_ = "The launcher cannot check for updates: install curl or wget";
+        }
         Log("update check: no answer (" + answer.why + ")" + (was == Phase::Checking ? "; asked again next launch" : ""));
         return;
     }
-    offline_ = false;
+    offline_ = noTool_ = false;
+    if (settings_.Setting(kUpdateNoToolKey) == "1") {
+        std::string err;
+        settings_.SaveSetting(kUpdateNoToolKey, "0", err);
+    }
     if (was == Phase::Checking) {
         std::string err;
         if (!settings_.SaveSetting(kUpdateLastCheckKey, std::to_string(checkTime_), err))
@@ -425,7 +541,7 @@ void Updater::Poll() {
     if (staged_) {
         phase_ = Phase::Staged;
         stagedVersion_ = stageVersion_;
-        Log("update: version " + stageVersion_ + " is built and waits in build-next");
+        Log("update: version " + stageVersion_ + " is ready");
     } else if (alreadyCurrent_) {
         notice_ = "Already up to date";
         Log("update: the script found this launcher up to date");
@@ -460,6 +576,19 @@ std::string Updater::StepText() const {
 
 void Updater::Restart() {
     if (phase_ != Phase::Staged || switching_) return;
+    if (!ScriptInstall()) {   // the file is replaced now; main starts it once the window is closed (main.cpp)
+        const bool swapped = appimage::Swap(current_.image, hooks_.image, *image_);
+        for (const std::string& line : image_->log) Log(line);
+        image_->log.clear();
+        if (!swapped) {
+            phase_ = Phase::Failed;
+            failReason_ = image_->failure;
+            return;
+        }
+        appimage::SetRelaunch({current_.image, image_->swap, stagedVersion_, image_});
+        switching_ = quit_ = true;
+        return;
+    }
     std::string err;
     const std::vector<std::string> argv = update::SwapCommand(current_.install, proc::CurrentId());
     if (!hooks_.spawn(argv, current_.install.dir, err)) {
@@ -480,6 +609,11 @@ bool Updater::TakeQuit() {
     const bool quit = quit_;
     quit_ = false;
     return quit;
+}
+
+void Updater::Shown() {
+    const std::string line = appimage::Shown(current_.image);
+    if (!line.empty()) Log(line);
 }
 
 std::string Updater::TakeNotice() {

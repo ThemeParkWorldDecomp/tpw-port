@@ -670,6 +670,10 @@ int main() {
     std::error_code ec;
     fs::create_directories(root, ec);
 
+    std::string err;
+    const char* argv[] = {"online_ftp_tests"};
+    Check(tpw::OpenLogFile(root / "logs", "online_ftp_tests", 1, argv, err), "the log file: " + err);
+
     TestCheckPark();
     Server idle;
     gServer = &idle;
@@ -687,6 +691,15 @@ int main() {
     boss::SetTransportMaker(nullptr);
     // The detached connections' threads see their end within a wait.
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    tpw::CloseLogFile();
+    // Players send the log in public: neither a park's name on the server nor its place here is in it.
+    const Bytes bytes = ReadAll((root / "logs" / tpw::kLogFileName).string());
+    const std::string log(bytes.begin(), bytes.end());
+    Check(log.find("downloaded a park (") != std::string::npos, "the log: a park was downloaded");
+    Check(log.find("the park is not on the server") != std::string::npos, "the log: a park that is not there");
+    Check(log.find("refused the park: ") != std::string::npos, "the log: a park refused, with the reason");
+    for (const std::string& theirs : {std::string("Wonderland"), kGuid, kGuid.substr(19), std::string("etc/passwd"), std::string("player@")})
+        Check(log.find(theirs) == std::string::npos, "the log does not hold " + theirs);
     fs::remove_all(root, ec);
 
     std::printf("online_ftp: %d checks, %d failed\n", gChecks, gFailures);

@@ -605,6 +605,12 @@ uint32_t GAMESYSTEM_Tick() {
         break;
 
     case 10: {   // the park
+        // TPW_PORT_FIX thinglist GAMESYSTEM_Tick | Mac: none | Port: a park held while another was played (CFSLoadSave::LoadInternal, by key, by the load panel or as a level restarts) is left at once, here and after the interface's work below | Why: the world has no things in it, so neither its turns nor its picture can go on
+        if (gPortHeldPark != 0) {
+            GS_SetCurrentGameStatus(GS_LEAVE_PARK);
+            gGameSystemState = 11;
+            break;
+        }
         if (gRestartParkClocks != 0) {
             init_time();
             gRestartParkClocks = 0;
@@ -677,6 +683,12 @@ uint32_t GAMESYSTEM_Tick() {
             SOUND_Tick();
             ADV_Tick();
             gUIInterface.Process();
+            // TPW_PORT_FIX thinglist GAMESYSTEM_Tick | Mac: none | Port: as at the start of this state | Why: as there
+            if (gPortHeldPark != 0) {
+                GS_SetCurrentGameStatus(GS_LEAVE_PARK);
+                gGameSystemState = 11;
+                break;
+            }
             RSSE_RenderTick();
             gGameWorld->UpdateBumperCarsInEngine(static_cast<float>(gTickNow - gTickTime) / 31.0f);
             FLY_Draw(static_cast<float>(gTickNow - gLastFlyTime) / 62.0f);

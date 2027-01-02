@@ -34,6 +34,8 @@ jobs:
           submodules: recursive
       - name: No network code outside launcher/net
         run: python3 -I devtools/check_offline.py
+      - name: No log line, file or copied text past the log's anonymizer
+        run: python3 -I devtools/check_log_privacy.py --self-test && python3 -I devtools/check_log_privacy.py
 
   # The "no game data" rule (CONTRIBUTING.md, "Before a pull request"): the repository never holds the game's files, a
   # link to them, or what names a particular download. A pull request fails when it adds an item or download link of the

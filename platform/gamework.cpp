@@ -10,6 +10,7 @@
 #include <cctype>
 #include <vector>
 
+#include "device_name.h"
 #include "fit.h"
 #include "platform.h"
 #include "platform/online_boss.h"
@@ -279,7 +280,7 @@ void OpenPad(SDL_JoystickID id) {
     }
     gPads.open.push_back(pad);
     const char* name = SDL_GetGamepadName(pad);
-    tpw::Log("gamepad: %s connected", name != nullptr ? name : "a gamepad");
+    tpw::Log("gamepad: %s connected", name != nullptr ? tpw::DeviceNameForLog(name).c_str() : "a gamepad");
 }
 
 void ClosePad(SDL_JoystickID id) {
@@ -885,7 +886,7 @@ void UGamework::Run() {
             const char macKey = static_cast<char>(tpw::MacKeyCodeFromScancode(
                 static_cast<SDL_Scancode>(tpw::ScancodeFromWindowsKey(windowsKey))));
             const uint32_t modifiers = std::isupper(static_cast<unsigned char>(character)) ? 0x200u : 0u;
-            tpw::Log("scripted typing: '%c' %s (pass %d)", typing.hidden ? '*' : character, down ? "down" : "up", pass);
+            tpw::Log("scripted typing: a character %s (pass %d)", down ? "down" : "up", pass);
             HandleTyping(character, macKey, modifiers, down);
         }
 #ifdef TPW_PORT_FIX

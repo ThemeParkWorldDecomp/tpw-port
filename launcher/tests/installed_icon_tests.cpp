@@ -2,6 +2,8 @@
 // folder: which application in an Applications folder is the installer's for this launcher (install.sh's script, an
 // application linked to the launcher; never another install's or one the installer did not make), the Start menu
 // shortcut's icon file, and the icon written only when it changed, the .app's time moved as install.sh's touch moves it.
+// And the files two launchers opened at the same moment both write (platform/replace_file.h).
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -9,10 +11,13 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
+#include "../../assets/importer.h"   // LauncherIni
 #include "installed_icon.h"
 
 using namespace tpw::launcher;
@@ -149,6 +154,48 @@ void ShortcutIcon(const fs::path& scratch) {
     Check(KeepIconFile((dir / "icon.ico").string(), {'t', 'w', 'o'}, why) == IconRefresh::Kept, "the same icon is kept");
 }
 
+// Two launchers opened at the same moment write the same files. With one name for the file beside them, the second one's
+// rename found it gone, and that launcher ended with "cannot replace launcher.ini".
+void SeveralAtOnce(const fs::path& scratch) {
+    const fs::path dir = scratch / "several";
+    fs::create_directories(dir);
+    const std::string ini = (dir / "launcher.ini").string(), icon = (dir / "icon.icns").string();
+    std::atomic<int> failed{0}, lost{0};
+    std::mutex mutex;
+    std::string first;
+    const auto fails = [&](std::atomic<int>& count, const std::string& why) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (count++ == 0) first += why + "; ";
+    };
+    {
+        tpw::assets::LauncherIni start;
+        std::string err;
+        start.lastChoice = "us";
+        start.extra.emplace_back("language", "3");
+        Check(tpw::assets::SaveLauncherIni(ini, start, err), "launcher.ini written: " + err);
+    }
+    std::vector<std::thread> launchers;
+    for (int n = 0; n < 4; ++n)
+        launchers.emplace_back([&, n] {
+            for (int i = 0; i < 100; ++i) {
+                tpw::assets::LauncherIni now;
+                std::string err;
+                if (!tpw::assets::LoadLauncherIni(ini, now, err)) fails(failed, err);
+                if (now.lastChoice != "us" || now.extra.size() != 1) fails(lost, "launcher.ini read without its settings");
+                else if (!tpw::assets::SaveLauncherIni(ini, now, err)) fails(failed, err);
+                const std::vector<uint8_t> bytes(5000, static_cast<uint8_t>('a' + (n + i) % 26));
+                if (KeepIconFile(icon, bytes, err) == IconRefresh::Failed) fails(failed, err);
+            }
+        });
+    for (std::thread& launcher : launchers) launcher.join();
+    Check(failed == 0 && lost == 0, "four at once: " + std::to_string(failed) + " writes failed, " + std::to_string(lost) +
+                                        " reads lost the settings (" + first + ")");
+    Check(Read(icon).size() == 5000, "the icon is one launcher's, whole");
+    int files = 0;
+    for (const auto& entry : fs::directory_iterator(dir)) files += entry.path().empty() ? 0 : 1;
+    Check(files == 2, "nothing is left beside the two files: " + std::to_string(files));
+}
+
 }  // namespace
 
 int main() {
@@ -165,6 +212,7 @@ int main() {
     RefreshesTheIcns(scratch);
 #endif
     ShortcutIcon(scratch);
+    SeveralAtOnce(scratch);
     fs::remove_all(scratch, ec);
     if (gFailures == 0) std::printf("installed_icon_tests: all passed\n");
     return gFailures == 0 ? 0 : 1;

@@ -1,0 +1,89 @@
+# The AppImage's "Update and Relaunch", end to end, with real AppImages on Linux: pressed, it must come back as the new
+# version from the same file, and whatever goes wrong must leave a launcher that works
+# (.github/installer-ci/appimage_e2e.py says what stands in for GitHub, and lists the cases). Started by hand, or by a
+# push to a ci/appimage-e2e* branch.
+#
+# `build` makes the AppImages once, with the script that makes the released one (devtools/appimage.sh). `press` runs the
+# cases, spread over a few jobs, `runs` times each. Each job ends with "NAME: N of N green" per case.
+name: appimage-e2e
+
+on:
+  push:
+    branches: ['ci/appimage-e2e*']
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'How many times each case runs'
+        default: '1'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RUNS: ${{ inputs.runs || '1' }}
+  PYTHONUNBUFFERED: '1'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The build's packages
+        run: |
+          sh .github/apt-get.sh update
+          sh .github/apt-get.sh install -y --no-install-recommends build-essential cmake ninja-build python3 git file \
+            desktop-file-utils libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libgl1-mesa-dri libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev \
+            libudev-dev libibus-1.0-dev
+      - name: The AppImages, working and broken
+        run: |
+          python3 .github/installer-ci/appimage_e2e.py build --store store
+          find store -type f -exec ls -l {} +
+      - run: tar cf store.tar store
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimages
+          path: store.tar
+          retention-days: 3
+
+  press:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/3', '2/3', '3/3']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimages
+      - run: tar xf store.tar
+      - name: A screen, what counts its windows, and what AppImages and the cases need
+        run: |
+          sh .github/apt-get.sh update
+          sh .github/apt-get.sh install -y --no-install-recommends xvfb x11-utils xauth mesa-vulkan-drivers libvulkan1 \
+            libgl1-mesa-dri fuse3 curl wget openssl dosfstools imagemagick
+      - name: A small disk of its own, for the cases that fill one
+        run: |
+          mkdir "$RUNNER_TEMP/disk"
+          sudo mount -t tmpfs -o "size=300m,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$RUNNER_TEMP/disk"
+      - name: github.com is this machine
+        run: python3 .github/installer-ci/appimage_e2e.py prepare --store store
+      - name: The cases
+        run: |
+          xvfb-run -a -s '-screen 0 1280x800x24' python3 .github/installer-ci/appimage_e2e.py --store store \
+            --work "$RUNNER_TEMP/e2e" --disk "$RUNNER_TEMP/disk" --pictures pictures --part '${{ matrix.part }}' --runs "$RUNS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ strategy.job-index }}
+          path: pictures
+          if-no-files-found: ignore
+          retention-days: 7

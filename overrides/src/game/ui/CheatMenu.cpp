@@ -13,6 +13,7 @@
 #include "InterfaceWindow.h"
 #include "intrface.h"
 #include "keyboard.h"
+#include "LargeCrowds.h"
 #include "MainWindowCallback.h"
 #include "MapCell.h"
 #include "Mouse.h"
@@ -56,7 +57,7 @@ constexpr const char16_t* kTabNotes[kTabs] = {
     u"The strike and bankruptcy buttons cannot be undone. Bankruptcy ends this park.",
 };
 
-constexpr int32_t kCallVisitors = 1000, kPopulatePark = 15;
+constexpr int32_t kCallVisitors = 1000, kSpawnVisitor = 13, kSpawnFive = 14, kPopulatePark = 15;
 
 // Action 40 (force_ride_worn) does nothing in the original and has no button.
 constexpr Cheat kCheats[] = {
@@ -66,8 +67,8 @@ constexpr Cheat kCheats[] = {
     {26, kMoney, u"Apply for loan 3"},
     {27, kMoney, u"Apply for loan 4"},
     {kCallVisitors, kPeople, u"Call 500 test visitors"},
-    {13, kPeople, u"Spawn one visitor", Place::Path, 1},
-    {14, kPeople, u"Spawn five visitors", Place::Path, 5},
+    {kSpawnVisitor, kPeople, u"Spawn one visitor", Place::Path, 1},
+    {kSpawnFive, kPeople, u"Spawn five visitors", Place::Path, 5},
     {kPopulatePark, kPeople, u"Populate park (adds staff too)"},
     {18, kPeople, u"Spawn guard", Place::Path, 1, 6},
     {19, kPeople, u"Spawn scientist", Place::Path, 1, 8},
@@ -115,7 +116,7 @@ constexpr int32_t kKeyF10 = 0x79, kKeyEscape = 27;
 
 // The thing table's free rows (src/game/World.cpp) kept for the game: a full table breaks the game's lists.
 constexpr int32_t kSpareThings = 64;
-constexpr int32_t kParkFull = 1500;   // CArrival::HowManyPeople's limit of visitors
+constexpr int32_t kParkFull = 1500;   // CArrival::HowManyPeople's limit of visitors, without the large-crowds mod
 
 InterfaceWindow* gMenu;     // children of the game window; each is forgotten when it is told of its removal
 InterfaceWindow* gPrompt;
@@ -165,7 +166,10 @@ int32_t PopulateParkThings() {
 
 bool RoomFor(const Cheat& cheat) {
     const int32_t things = cheat.id == kPopulatePark ? PopulateParkThings() : cheat.things;
-    return things == 0 || things <= FreeThings();
+    if (things == 0) return true;
+    const bool visitors = cheat.id == kPopulatePark || cheat.id == kSpawnVisitor || cheat.id == kSpawnFive;
+    if (visitors && tpw::LargeCrowdsInPlay() && things > tpw::LargeCrowdsRoom()) return false;
+    return things <= FreeThings();
 }
 
 // Up to 500 more visitors for the arrival vehicle, which lets one out each turn, as it does with its own. Answers how many:
@@ -174,7 +178,8 @@ int32_t CallVisitors() {
     CArrival& arrival = gGameWorld->mArrival;
     CParkAnalyser* const analyser = gGameWorld->GetParkAnalyser();
     const int32_t waiting = std::max(0, arrival.mPeopleOnBus);
-    const int32_t room = std::min(kParkFull - analyser->GetVisitorsInPark(0x14), FreeThings()) - waiting;
+    const int32_t most = tpw::LargeCrowdsInPlay() ? tpw::LargeCrowdsRoom() : kParkFull - analyser->GetVisitorsInPark(0x14);
+    const int32_t room = std::min(most, FreeThings()) - waiting;
     const int32_t added = std::min(500, room);
     if (added <= 0) return 0;
     if (gGameWorld->ParkGates_GetStatus() != 1) gGameWorld->SetParkOpenOrClosed(1, 0);

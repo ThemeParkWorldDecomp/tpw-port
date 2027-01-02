@@ -150,6 +150,8 @@ public:
     // With `bar`, the track its ScrollBar is drawn in, and `shown`, how much of the content is in view (in the offset's
     // unit), the bar can be dragged as well: by its thumb, or pressed anywhere on its track to bring the thumb there.
     float Scroll(const std::string& id, const Rect& area, float step, float maxOffset, const Rect& bar = {}, float shown = 0);
+    // Moves that view down by `by` points from the next frame on, kept within it by Scroll.
+    void ScrollBy(const std::string& id, float by) { offsets_[id].offset += by; }
     // Drawing, and the pointer the widgets see, kept inside `r` until Unclip.
     void Clip(const Rect& r);
     void Unclip();

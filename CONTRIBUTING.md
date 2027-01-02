@@ -127,6 +127,20 @@ CI checks this on every push and pull request (.github/workflows/build.yml):
   `tpw_launcher --check-updates` must come back at once with no answer and exit 0. Windows has no simple way to block
   one program's network, so the Windows jobs do not repeat the tests offline.
 
+## The log names no one
+
+Players send the launcher's log, what Export logs writes and the installers' last-build.log in public. Nothing in them
+may say who the player is or which computer it is: no name, home folder, e-mail address, password, network address,
+computer or drive name, and no name the player typed (a park, a save, a chat line, the online account).
+
+- Write a line with tpw::Log, tpw::LogRaw, tpw::LogRawF, tpw::LogFileF or tpw::PrintLine. They go through the anonymizer
+  (platform/log_scrub.h, whose head says what becomes what). It cannot know a name the player typed: leave that out of
+  the line.
+- `python3 -I devtools/check_log_privacy.py` fails on a line printed, a file written or a text copied in another way.
+  CI and ctest run it, and it takes a few seconds. A file that is no log goes on its list, with the reason.
+- install.sh and install.ps1 have the same rules in their own languages: change all three together, with the tests
+  (platform/tests/log_private_tests.cpp, platform/tests/log_exits_tests.cpp, devtools/test_install_log_scrub.sh and .ps1).
+
 ## The game's own process
 
 The launcher and the game are two processes, and everywhere the system shows running programs (the dock or taskbar,

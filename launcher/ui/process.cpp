@@ -122,8 +122,26 @@ Result Run(const Options& options) {
         SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
     else
         SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_Environment* env = nullptr;
+    if (!options.env.empty() && (env = SDL_CreateEnvironment(false)) != nullptr) {
+        if (char** ours = SDL_GetEnvironmentVariables(SDL_GetEnvironment())) {   // with what SDL was told to set
+            for (char** at = ours; *at != nullptr; ++at) {
+                const std::string line = *at;
+                const size_t is = line.find('=', 1);   // (Windows has names like "=C:")
+                if (is != std::string::npos)
+                    SDL_SetEnvironmentVariable(env, line.substr(0, is).c_str(), line.c_str() + is + 1, true);
+            }
+            SDL_free(ours);
+        }
+        for (const auto& [name, value] : options.env) {
+            if (value.empty()) SDL_UnsetEnvironmentVariable(env, name.c_str());
+            else SDL_SetEnvironmentVariable(env, name.c_str(), value.c_str(), true);
+        }
+        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
+    }
     SDL_Process* process = Create(props, options.workingDir);
     SDL_DestroyProperties(props);
+    if (env != nullptr) SDL_DestroyEnvironment(env);
     if (process == nullptr) return result;
     result.started = true;
     Tree tree(process);

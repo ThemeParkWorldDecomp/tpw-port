@@ -1,7 +1,13 @@
-// net.cpp: net.h over the system's curl.
+// net.cpp: net.h over the system's curl, or its wget.
 #include "net.h"
 
 #include <SDL3/SDL.h>
+
+#include <algorithm>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "process.h"
 
@@ -12,16 +18,9 @@ const char* const kRepoPage = "https://github.com/ThemeParkWorldDecomp/tpw-port"
 const char* const kOnlinePointerUrl = "https://raw.githubusercontent.com/ThemeParkWorldDecomp/tpw-port/main/online.txt";
 constexpr size_t kMaxOutput = 64 * 1024;
 
-std::string CurlProgram() {
-    if (const char* hook = SDL_getenv("TPW_NET_CURL"); hook != nullptr && *hook != '\0') return hook;
-#ifdef _WIN32
-    // Windows 10 (1803) and later ship curl in System32. The full path, so that no other curl.exe on PATH is taken.
-    const char* root = SDL_getenv("SystemRoot");
-    return std::string(root != nullptr && *root != '\0' ? root : "C:\\Windows") + "\\System32\\curl.exe";
-#else
-    return "/usr/bin/curl";
-#endif
-}
+constexpr int kMaxRedirects = 5;
+constexpr int kStallSeconds = 30;   // a download that stands still this long is given up
+const char* const kNoTool = "this computer has neither curl nor wget";
 
 const char* NullFile() {
 #ifdef _WIN32
@@ -119,32 +118,203 @@ bool DnsName(const std::string& s) {
 }
 }  // namespace
 
-Fetched Curl(const std::vector<std::string>& args, const Limits& limits) {
+Program NetProgram() {
+#ifdef TPW_UPDATE_TEST_HOOKS   // net.h: never in a launcher that is given to players
+    if (const char* hook = SDL_getenv("TPW_NET_CURL"); hook != nullptr && *hook != '\0') {
+        const std::string named = hook, wget = "wget:";
+        if (named == "none") return {};
+        if (named.rfind(wget, 0) == 0) return {Program::Kind::Wget, named.substr(wget.size())};
+        return {Program::Kind::Curl, named};
+    }
+#endif
+    // Full paths, so that no other program of the name on PATH is taken.
+#ifdef _WIN32
+    // Windows 10 (1803) and later ship curl in System32.
+    const char* root = SDL_getenv("SystemRoot");
+    return {Program::Kind::Curl,
+            std::string(root != nullptr && *root != '\0' ? root : "C:\\Windows") + "\\System32\\curl.exe"};
+#else
+    if (access("/usr/bin/curl", X_OK) == 0) return {Program::Kind::Curl, "/usr/bin/curl"};
+    if (access("/usr/bin/wget", X_OK) == 0) return {Program::Kind::Wget, "/usr/bin/wget"};
+    return {};
+#endif
+}
+
+namespace {
+proc::Result RunCurl(const std::string& program, const std::vector<std::string>& args, const Limits& limits) {
     proc::Options options;
-    // -q first: no ~/.curlrc. https only, also where a redirect would go (none is followed here anyway).
-    options.argv = {CurlProgram(), "-q", "-s", "--proto", "=https", "--proto-redir", "=https",
+    // -q first: no ~/.curlrc. https only, also where a redirect would go.
+    options.argv = {program, "-q", "-s", "--proto", "=https", "--proto-redir", "=https",
                     "--connect-timeout", std::to_string(limits.seconds < 5 ? limits.seconds : 5),
                     "--max-time", std::to_string(limits.seconds), "-A", "tpw-port-launcher"};
     options.argv.insert(options.argv.end(), args.begin(), args.end());
     options.timeoutSeconds = limits.seconds + 2;
     options.maxOutputBytes = kMaxOutput;
     options.cancel = limits.cancel;
-    const proc::Result run = proc::Run(options);
+    return proc::Run(options);
+}
+
+// One request (net.h WgetAnswer). Without `headers` only the body comes back ("-O -"), since wget prints both together.
+proc::Result RunWget(const std::string& program, const std::string& url, const std::string& file, bool headers,
+                     int quietSeconds, const Limits& limits) {
+    proc::Options options;
+    // No wgetrc, and no list of sites kept in the home folder. wget has no "https only" for a single address: it follows
+    // nothing by itself, and Hop below goes on to https only.
+    options.argv = {program, "--no-config", "--no-hsts", "-q", "--max-redirect=0", "-t", "1",
+                    "-T", std::to_string(std::min(limits.seconds, quietSeconds)), "-U", "tpw-port-launcher"};
+    if (headers) options.argv.push_back("-S");
+    options.argv.insert(options.argv.end(), {"-O", file, url});
+    options.timeoutSeconds = limits.seconds;
+    options.maxOutputBytes = kMaxOutput;
+    options.mergeStderr = headers;   // where -S prints them
+    options.cancel = limits.cancel;
+    return proc::Run(options);
+}
+
+// Why a run gave nothing, for the log; empty when it ended by itself with exit code 0.
+std::string RunTrouble(const char* name, const std::string& program, const proc::Result& run) {
+    if (!run.started) return std::string(name) + " could not be started (" + program + ")";
+    if (run.cancelled) return "stopped";
+    if (run.timedOut) return std::string(name) + " did not finish in time";
+    if (run.tooMuch) return "the answer was too long";
+    if (run.exitCode != 0) return std::string(name) + " failed (exit code " + std::to_string(run.exitCode) + ")";
+    return {};
+}
+
+bool Redirect(int status) { return status >= 301 && status <= 308 && status != 304 && status != 305 && status != 306; }
+
+// wget's download of `url` into `file`, a redirect at a time: on to https only. `last` gets the address that answered.
+Download WgetHops(const std::string& program, std::string url, const std::string& file, const Limits& limits,
+                  std::string& last) {
+    Download download;
+    for (int hop = 0; hop <= kMaxRedirects; ++hop) {
+        const proc::Result run = RunWget(program, url, file, true, kStallSeconds, limits);
+        const WgetAnswer answer = ParseWget(run.output);
+        const std::string trouble = RunTrouble("wget", program, run);
+        if (trouble.empty() && answer.status == 200) {
+            last = url;
+            download.ok = true;
+            return download;
+        }
+        if (run.started && !run.cancelled && !run.timedOut && !run.tooMuch && Redirect(answer.status)) {
+            if (answer.location.rfind("https://", 0) != 0) {
+                download.problem = Download::Problem::Network;
+                download.why = "a redirect to something that is not https: \"" + answer.location.substr(0, 80) + "\"";
+                return download;
+            }
+            url = answer.location;
+            continue;
+        }
+        download.why = (trouble.empty() ? "an unexpected answer" : trouble) +
+                       (answer.status != 0 ? ", HTTP " + std::to_string(answer.status) : "");
+        download.problem = run.cancelled             ? Download::Problem::Stopped
+                           : answer.status == 404    ? Download::Problem::NotThere
+                           : run.exitCode == 3       ? Download::Problem::Disk   // wget's "file I/O error"
+                                                     : Download::Problem::Network;
+        return download;
+    }
+    download.problem = Download::Problem::Network;
+    download.why = "too many redirects";
+    return download;
+}
+
+// curl's, with `out` its -o value ("-": the body comes back in the output).
+Download CurlDownload(const std::string& program, const std::string& url, const std::string& out, const Limits& limits) {
+    std::vector<std::string> args = {"-f", "-L", "--max-redirs", std::to_string(kMaxRedirects), "--speed-limit", "100",
+                                     "--speed-time", std::to_string(kStallSeconds)};
+    if (out != "-") args.insert(args.end(), {"-o", out, "-w", "%{http_code}"});
+    args.push_back(url);
+    const proc::Result run = RunCurl(program, args, limits);
+    Download download;
+    download.why = RunTrouble("curl", program, run);
+    download.ok = download.why.empty();
+    if (download.ok) {
+        if (out == "-") download.body = run.output;
+        return download;
+    }
+    const bool missing = run.exitCode == 22 && (out == "-" || run.output.find("404") != std::string::npos);
+    if (run.exitCode == 22 && !run.output.empty()) download.why += ", HTTP " + run.output.substr(0, 3);
+    download.problem = run.cancelled          ? Download::Problem::Stopped
+                       : missing              ? Download::Problem::NotThere
+                       : run.exitCode == 23   ? Download::Problem::Disk   // curl's "write error"
+                                              : Download::Problem::Network;
+    return download;
+}
+
+std::string ReleaseFileUrl(const std::string& version, const std::string& name) {
+    return std::string(kRepoPage) + "/releases/download/v" + version + "/" + name;
+}
+
+Download NoTool() {
+    Download download;
+    download.problem = Download::Problem::NoTool;
+    download.why = kNoTool;
+    return download;
+}
+}  // namespace
+
+Fetched Curl(const std::vector<std::string>& args, const Limits& limits) {
+    const Program program = NetProgram();
     Fetched fetched;
-    if (!run.started)
-        fetched.why = "curl could not be started (" + options.argv[0] + ")";
-    else if (run.cancelled)
-        fetched.why = "stopped";
-    else if (run.timedOut)
-        fetched.why = "curl did not finish in time";
-    else if (run.tooMuch)
-        fetched.why = "the answer was too long";
-    else if (run.exitCode != 0)
-        fetched.why = "curl failed (exit code " + std::to_string(run.exitCode) + ")";
-    else
-        fetched.ok = true;
+    if (program.kind != Program::Kind::Curl) {
+        fetched.why = "there is no curl";
+        return fetched;
+    }
+    const proc::Result run = RunCurl(program.path, args, limits);
+    fetched.why = RunTrouble("curl", program.path, run);
+    fetched.ok = fetched.why.empty();
     if (fetched.ok) fetched.output = run.output;
     return fetched;
+}
+
+WgetAnswer ParseWget(const std::string& headers) {
+    WgetAnswer answer;
+    for (std::string line : Split(headers, '\n')) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        line.erase(0, std::min(line.find_first_not_of(" \t"), line.size()));
+        if (line.rfind("HTTP/", 0) == 0) {
+            const size_t space = line.find(' ');
+            if (space == std::string::npos || !AllDigits(line, space + 1, std::min(space + 4, line.size()))) continue;
+            answer = WgetAnswer();
+            answer.status = std::stoi(line.substr(space + 1, 3));
+            continue;
+        }
+        const std::string key = "location:";
+        if (line.size() <= key.size()) continue;
+        std::string name = line.substr(0, key.size());
+        for (char& c : name) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        if (name != key) continue;
+        const size_t from = line.find_first_not_of(' ', key.size());
+        if (from == std::string::npos) continue;
+        answer.location = line.substr(from);
+    }
+    return answer;
+}
+
+Download ReleaseFile(const std::string& version, const std::string& name, const std::string& file, const Limits& limits) {
+    const Program program = NetProgram();
+    const std::string url = ReleaseFileUrl(version, name);
+    std::string last;
+    if (program.kind == Program::Kind::None) return NoTool();
+    if (program.kind == Program::Kind::Curl) return CurlDownload(program.path, url, file, limits);
+    return WgetHops(program.path, url, file, limits, last);
+}
+
+Download ReleaseText(const std::string& version, const std::string& name, const Limits& limits) {
+    const Program program = NetProgram();
+    const std::string url = ReleaseFileUrl(version, name);
+    if (program.kind == Program::Kind::None) return NoTool();
+    if (program.kind == Program::Kind::Curl) return CurlDownload(program.path, url, "-", limits);
+    // wget prints its headers and the body together, so it is asked where the file is first, and for the file then.
+    std::string last;
+    Download download = WgetHops(program.path, url, NullFile(), limits, last);
+    if (!download.ok) return download;
+    const proc::Result run = RunWget(program.path, last, "-", false, kStallSeconds, limits);
+    download.why = RunTrouble("wget", program.path, run);
+    download.ok = download.why.empty();
+    if (download.ok) download.body = run.output;
+    else download.problem = run.cancelled ? Download::Problem::Stopped : Download::Problem::Network;
+    return download;
 }
 
 Release ParseLatestRelease(const std::string& curlLine) {
@@ -171,6 +341,25 @@ Release ParseLatestRelease(const std::string& curlLine) {
 }
 
 Release LatestRelease(const Limits& limits) {
+    const Program program = NetProgram();
+    if (program.kind == Program::Kind::None) {
+        Release release;
+        release.why = kNoTool;
+        release.noTool = true;
+        return release;
+    }
+    if (program.kind == Program::Kind::Wget) {
+        const proc::Result run =
+            RunWget(program.path, std::string(kRepoPage) + "/releases/latest", NullFile(), true, 5, limits);
+        const WgetAnswer answer = ParseWget(run.output);
+        // (a redirect it does not follow is exit code 8 to wget)
+        if (run.started && !run.cancelled && !run.timedOut && !run.tooMuch && answer.status != 0)
+            return ParseLatestRelease(std::to_string(answer.status) + " " + answer.location);
+        Release release;
+        release.why = RunTrouble("wget", program.path, run);
+        if (release.why.empty()) release.why = "wget said nothing";
+        return release;
+    }
     const Fetched fetched = Curl({"--max-redirs", "0", "-o", NullFile(), "-w", "%{http_code} %{redirect_url}",
                                   std::string(kRepoPage) + "/releases/latest"},
                                  limits);
@@ -248,6 +437,15 @@ OnlinePointer ParseOnlinePointer(const std::string& body) {
 }
 
 OnlinePointer OnlineServerPointer(const Limits& limits) {
+    const Program program = NetProgram();
+    if (program.kind != Program::Kind::Curl) {
+        OnlinePointer pointer;
+        pointer.why = kNoTool;
+        if (program.kind == Program::Kind::None) return pointer;
+        const proc::Result run = RunWget(program.path, kOnlinePointerUrl, "-", false, 5, limits);
+        pointer.why = RunTrouble("wget", program.path, run);   // an error page or a redirect is exit code 8
+        return pointer.why.empty() ? ParseOnlinePointer(run.output) : pointer;
+    }
     // -f: a 404 (the file not published yet) or any other error page is a failure, not a body to read.
     const Fetched fetched = Curl({"-f", "--max-redirs", "0", "--max-filesize", std::to_string(kOnlinePointerMax),
                                   kOnlinePointerUrl},

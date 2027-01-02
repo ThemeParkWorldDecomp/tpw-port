@@ -960,6 +960,9 @@ void Login(const void* owner, uint16_t language, const char16_t* name, const cha
     std::vector<uint8_t> payload(0x80, 0);
     PutWide(payload.data() + 0x00, 0x20, name);
     PutWide(payload.data() + 0x40, 0x20, password);
+    std::u16string account;
+    for (size_t i = 0; name != nullptr && i < 0x20 && name[i] != 0; ++i) account += name[i];
+    tpw::HideInLog(account);
     Queue(*o, 8, language, payload, context);
 }
 
@@ -1009,7 +1012,7 @@ void UploadParkRequest(const void* owner, const char* file, const ccParkFileInfo
     const std::filesystem::path path = file != nullptr ? tpw::FindHostPath(file) : std::filesystem::path();
     const auto size = path.empty() ? static_cast<std::uintmax_t>(-1) : std::filesystem::file_size(path, ec);
     if (path.empty() || ec) {
-        tpw::Log("online: the park to publish (%s) is not there", file != nullptr ? file : "");
+        tpw::Log("online: the park to publish is not there");   // not its name: the player's own words
         return;
     }
     char head[0x9bc];   // the Mac's text buffer (a description of 255 characters is 1022 of hex)
@@ -1039,7 +1042,7 @@ void UploadParkFile(const void* owner, const char* file, void* context) {
     if (o == nullptr) return;
     std::vector<uint8_t> bytes;
     if (!ReadHostFile(file, bytes)) {
-        tpw::Log("online: the park to publish (%s) could not be read", file != nullptr ? file : "");
+        tpw::Log("online: the park to publish could not be read");
         return;
     }
     std::vector<uint8_t> payload(0x34 + bytes.size(), 0);

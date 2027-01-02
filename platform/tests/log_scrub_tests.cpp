@@ -103,13 +103,15 @@ int main() {
     Expect(&mac, "{\"username\": \"alex\"}", "{\"username\": \"<user>\"}");
     Expect(&mac, "login = alex.", "login = <user>.");
     Same(&mac, "user: alexander");
-    Same(&mac, "alex played for an hour");
-    Same(&mac, "user alex");   // no = or : after the key: not clearly a name
+    // The name is no ordinary word, so it goes wherever it stands as a word, but not inside another one.
+    Expect(&mac, "alex played for an hour", "<user> played for an hour");
+    Expect(&mac, "user alex, ALEX, Alex's, alex-backup, alex_2", "user <user>, <user>, <user>'s, <user>-backup, <user>_2");
+    Same(&mac, "alexandrite, calex, complexalexis");
     // The computer name, as a word of its own.
     Expect(&mac, "host Alexs-MacBook-Pro.local is up", "host <computer> is up");
     Expect(&mac, "host Alexs-MacBook-Pro is up", "host <computer> is up");
     Expect(&mac, "ssh://Alexs-MacBook-Pro:22", "ssh://<computer>:22");
-    Same(&mac, "xAlexs-MacBook-Pro and Alexs-MacBook-Pros");
+    Expect(&mac, "xAlexs-MacBook-Pro and Alexs-MacBook-Pros", "x<user>s-MacBook-Pro and <user>s-MacBook-Pros");
     Expect(&mac, "alexs-macbook-pro", "<computer>");   // long enough that the case does not matter
     // The useful lines stay.
     Same(&mac, "os: macOS 15.1 (24B83)");
@@ -129,7 +131,7 @@ int main() {
         Same(&max, "Max has a max of 3; maximum, Maxine and the Max Payne speed");
         Expect(&max, "/Users/Max/Max.txt and Max", "~/Max.txt and Max");
         Expect(&max, "user=Max, max=3", "user=<user>, max=3");
-        Same(&max, "username=max");   // the Mac keeps case: another word
+        Expect(&max, "username=max", "username=<user>");
         tpw::ScrubInputs data;
         data.homes = {"/Users/data"};
         data.users = {"data"};
@@ -148,7 +150,7 @@ int main() {
         Expect(&jose, "data folder: /Users/Jos\xC3\xA9 Garc\xC3\xAD" "a/Library/x", "data folder: ~/Library/x");
         Expect(&jose, "user: Jos\xC3\xA9 Garc\xC3\xAD" "a", "user: <user>");
         Expect(&jose, "on Jos\xC3\xA9s-iMac today", "on <computer> today");
-        Same(&jose, "Jos\xC3\xA9 Garc\xC3\xAD" "a is a name in a story");
+        Expect(&jose, "Jos\xC3\xA9 Garc\xC3\xAD" "a is a name in a story", "<user> is a name in a story");
         Expect(&jose, "/Users/Jos\xC3\xA9x/y", "~/y");   // another account (generic rule), not the player and a letter
     }
 
@@ -165,7 +167,7 @@ int main() {
     Expect(&win, "D:\\OneDrive - Contoso Ltd\\Documents", "D:\\OneDrive\\Documents");
     Expect(&win, "D:\\Roaming\\zoe\\STP", "%APPDATA%\\STP");
     Expect(&win, "E:\\Users\\sam\\Desktop", "%USERPROFILE%\\Desktop");   // another account on another drive
-    Expect(&win, "C:\\Users\\sam smith\\Desktop", "%USERPROFILE% smith\\Desktop");   // an unknown name with a space: the limit
+    Expect(&win, "C:\\Users\\sam smith\\Desktop", "%USERPROFILE%\\Desktop");   // an unknown name with a space
     Expect(&win, "\"C:\\Users\\sam smith\\Desktop\"", "\"%USERPROFILE%\\Desktop\"");   // quoted: whole
     Same(&win, "C:\\Users\\Public\\Documents");
     Same(&win, "C:\\Users\\Default\\x");
@@ -268,7 +270,31 @@ int main() {
 
         const tpw::ScrubIdentity win = WindowsPlayer();
         Expect(&win, "D:\\Games\\zo\xC3\xAB m\xC3\xBCller\\tpw", "D:\\Games\\<user>\\tpw");
-        Expect(&win, "\\\\DESKTOP-4F7Q2LM\\Zo\xC3\xAB M\xC3\xBCller\\x", "\\\\<computer>\\<user>\\x");
+        Expect(&win, "\\\\DESKTOP-4F7Q2LM\\Zo\xC3\xAB M\xC3\xBCller\\x", "\\\\<computer>\\<volume>\\x");
+    }
+
+    // The header's args: line with a data folder that has a space, as Windows' own has: it is written in quotes, and the
+    // home in it is still a home.
+    {
+        const tpw::ScrubIdentity win = WindowsPlayer();
+        tpw::ScrubInputs in;
+        in.homes = {"/Users/orrin.tavesh"};
+        in.users = {"orrin.tavesh"};
+        const tpw::ScrubIdentity dots = tpw::MakeScrubIdentity(in);
+        const auto args = [](const tpw::ScrubIdentity* id, const std::string& folder) {
+            const char* argv[] = {"tpw_launcher", "--data", folder.c_str(), "--mute"};
+            const std::string header = tpw::Scrub(id, tpw::LogHeaderLines(4, argv, "x"));
+            const size_t from = header.find("args: ");
+            return header.substr(from, header.find('\n', from) - from);
+        };
+        const std::string quoted = args(&win, "C:\\Users\\Zo\xC3\xAB M\xC3\xBCller\\AppData\\Roaming\\STP-TPW Launcher");
+        Check(quoted == "args: tpw_launcher --data \"%USERPROFILE%\\AppData\\Roaming\\STP-TPW Launcher\" --mute",
+              "header: a quoted Windows folder in the command line: [" + quoted + "]");
+        const std::string other = args(&win, "D:\\Users\\orrin.tavesh\\STP-TPW Launcher");
+        Check(other == "args: tpw_launcher --data \"%USERPROFILE%\\STP-TPW Launcher\" --mute",
+              "header: another account's quoted Windows folder: [" + other + "]");
+        const std::string mac = args(&dots, "/Users/orrin.tavesh/Library/STP-TPW Launcher");
+        Check(mac == "args: tpw_launcher --data \"~/Library/STP-TPW Launcher\" --mute", "header: a quoted Mac folder: [" + mac + "]");
     }
 
     // The log file: every line is scrubbed on its way in, the header too, and the old log files folded in at the first

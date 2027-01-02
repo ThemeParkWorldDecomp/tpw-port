@@ -12,6 +12,8 @@
 #include "tb_drawprimitive.h"
 // TPW_PORT_FIX spritefringe PortSpriteFringe | Mac: no such header | Port: include/PortSpriteFringe.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
 #include "PortSpriteFringe.h"
+// TPW_PORT_FIX mods large_crowds | Mac: no such header | Port: include/LargeCrowdSprites.h, the fix's own header (tpw-port only) | Why: the fix's code in this file
+#include "LargeCrowdSprites.h"
 #include "tb_hfield.h"
 #include "tb_loadmanager.h"
 #include "tb_matrix.h"
@@ -626,6 +628,9 @@ int32_t CDrawPrimitive::AddSprite(SSpriteDrawParameters* sprite, int32_t mode) {
     clip.mAny = result[1];
     if (clip.mAll != 0) return 1;
 
+    // TPW_PORT_FIX mods CDrawPrimitive::AddSprite | Mac: a kind of sprites is one primitive | Port: TPW_MOD_HOOK large_crowds (gModLargeCrowds, include/LargeCrowdSprites.h): with the large table of things a primitive whose corners are about to pass 16 bits is drawn and a new one begun | Why: tpw-mods large-crowds: past 65,536 corners the indices would start again at the first sprites
+    static_assert(kWorkVertices == static_cast<size_t>(tpw::kPolygonCorners), "what one polygon can add");
+    if (mCurrent != nullptr && tpw::PrimitiveIsFull(mCurrent->mVertexCount) && ExecuteCurrentPrimitive(-1.0f) == 0) return 0;
     SPrimitive* primitive = mCurrent;
     if (primitive == nullptr) {
         primitive = GetNextPrimitive(kSpritePool, kTriangleList, kTLCTEXFormat, static_cast<int32_t>(sprite->mBlendingMode),

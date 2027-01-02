@@ -157,6 +157,8 @@
 # whatever the console is (not with -Yes or the options that never ask), with the typed lines taken from it instead
 # of the keyboard: each answer ends with |, so "|" is Enter once and "D:\Games|" types D:\Games; when they run out the
 # run fails. It answers -Uninstall's questions the same way ("y|n|"); set but empty, they find nothing to answer them.
+# TPW_INSTALL_SCRUB names a text file: nothing is installed, and what last-build.log would keep of it is written beside it
+# with .out after its name (devtools/test_install_log_scrub.ps1). TPW_INSTALL_PERSON stands in for the person's name.
 #
 # This file is plain ASCII on purpose: Windows PowerShell reads a file without a byte order mark as ANSI.
 
@@ -192,6 +194,8 @@ $TpwInstallCode = @(& {
     $Repo = 'https://github.com/ThemeParkWorldDecomp/tpw-port.git'
     if ($env:TPW_INSTALL_REPO) { $Repo = $env:TPW_INSTALL_REPO }
     $Stub = [bool]$env:TPW_INSTALL_STUB
+    # How often Move-Folder and Remove-Own try, half a second apart: half a minute.
+    $HeldTries = 60
     # A wrong address must fail, never wait for a password nobody sees, in a terminal or a window.
     $env:GIT_TERMINAL_PROMPT = '0'
     $env:GCM_INTERACTIVE = 'never'
@@ -946,8 +950,7 @@ $TpwInstallCode = @(& {
         $lnk = Join-Path $programs $ShortcutName
         if (-not (Test-Path -LiteralPath $lnk -PathType Leaf)) { return '' }
         try {
-            $shell = New-Object -ComObject WScript.Shell
-            $target = [string]$shell.CreateShortcut($lnk).TargetPath
+            $target = Get-ShortcutTarget $lnk
         } catch { return '' }
         if (-not $target -or [System.IO.Path]::GetFileName($target) -ine 'tpw_launcher.exe') { return '' }
         $build = Split-Path -Parent $target
@@ -1066,9 +1069,33 @@ $TpwInstallCode = @(& {
         if (-not (Test-Path -LiteralPath $target)) { return }
         if (Test-Link $target) { Fail "$target is a link. This script does not delete links. Remove it yourself and run this again." }
         if (-not (Test-Path -LiteralPath $target -PathType Container)) { Fail "$target is not a folder. Remove it yourself and run this again." }
-        # cmd's rd copes with deeper paths than Remove-Item does in Windows PowerShell.
-        & cmd.exe /d /c rd /s /q $target | Out-Null
-        if (Test-Path -LiteralPath $target) { Fail "Couldn't remove $target. Close anything using it and try again." }
+        # cmd's rd copes with deeper paths than Remove-Item does in Windows PowerShell. It is tried again for as long
+        # as Move-Folder does: the launcher that asked for a switch may have run from build-prev and closed only just now,
+        # and Windows can hold its program for a moment more.
+        for ($tries = 1; ; $tries++) {
+            & cmd.exe /d /c rd /s /q $target | Out-Null
+            if (-not (Test-Path -LiteralPath $target)) { return }
+            if ($tries -ge $HeldTries) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        Fail "Couldn't remove $target. Close anything using it and try again."
+    }
+
+    # Deletes the games' programs from DIR\build-prev, by their two names, and nothing else there: the launcher's Play makes
+    # them (launcher/game_app_win.cpp: copies of tpw_launcher.exe under the game's name), and a game pinned to the taskbar
+    # starts one, which opens the launcher beside it. A new build has none until its first Play, and Windows looks for a
+    # pinned program that has moved, so the pin could open the old launcher in build-prev. Run after every switch, and when
+    # there is nothing to switch; never by -Stage. Never fails the run (a game still running from one keeps it).
+    function Remove-OldGames {
+        if (Test-UnsafePath $Dir) { return }
+        $prev = Join-Path $Dir 'build-prev'
+        if (-not (Test-Path -LiteralPath $prev -PathType Container) -or (Test-Link $prev)) { return }
+        foreach ($name in @('Sim Theme Park.exe', 'Theme Park World.exe')) {
+            $file = Join-Path $prev $name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Test-Link $file)) { continue }
+            try { Remove-Item -LiteralPath $file -Force -ErrorAction Stop }
+            catch { Say "Couldn't remove the old program $file. You can delete it yourself." }
+        }
     }
 
     # The value of $key in a file of key=value lines (install-info.txt in a build folder).
@@ -1327,7 +1354,16 @@ $TpwInstallCode = @(& {
         # The source is this script's own. A change somebody made in it would be lost by the checkout: stop instead. A
         # clone not checked out yet has no index (and git would call every file deleted). Submodules are left out of the
         # check: they differ from the pinned commits between a checkout and their update.
-        if (Test-Path -LiteralPath (Join-Path $Src '.git\index')) {
+        # A checkout that was ended half way (a kill, a power cut) left files of both versions and git's lock behind, and
+        # the marker says so: those are not somebody's changes, and the checkout is made again over them.
+        $marker = Join-Path $Src '.git\tpw-checkout'
+        $afresh = @()
+        if (Test-Path -LiteralPath $marker) {
+            Info 'The last update was ended while it unpacked the source: unpacking it again'
+            Get-ChildItem -LiteralPath (Join-Path $Src '.git') -Filter 'index.lock' -Recurse -Force -File -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            $afresh = @('-f')
+        } elseif (Test-Path -LiteralPath (Join-Path $Src '.git\index')) {
             $changes = (& $St.Git @GitCfg -C $Src status --porcelain --ignore-submodules=all 2>$null | Out-String).Trim()
             if ($changes) {
                 Say "$Src has changes that this script did not make, and switching versions would overwrite them."
@@ -1335,7 +1371,8 @@ $TpwInstallCode = @(& {
                 Fail "The source folder has changes of its own: $Src"
             }
         }
-        Invoke-Git -C $Src checkout -q --detach $commit
+        try { [System.IO.File]::WriteAllText($marker, '') } catch { Fail "Couldn't write in the source folder $Src." }
+        Invoke-Git -C $Src checkout -q @afresh --detach $commit
         if ($LASTEXITCODE -ne 0) { Fail "Couldn't switch the source to $commit." }
         Invoke-Git -C $Src submodule sync -q --recursive
         if ($LASTEXITCODE -ne 0) { Fail "Couldn't read the source's submodules." }
@@ -1343,6 +1380,7 @@ $TpwInstallCode = @(& {
         Set-UiActive $Ui.Src 'downloading the submodules'
         Invoke-Git -C $Src submodule update --init --recursive --force
         if ($LASTEXITCODE -ne 0) { Fail-Network 'The download of the submodules did not finish.' }
+        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
 
         $versionFile = Join-Path $Src 'launcher\VERSION.txt'
         $version = ''
@@ -1374,38 +1412,205 @@ $TpwInstallCode = @(& {
 
     # ---- 3. the build
 
-    # What the build's output may keep in DIR\last-build.log (the screen shows it as it is): nothing that names the player
-    # or the PC. The profile folder (and a C:\Users\NAME of any other drive or spelling) becomes %USERPROFILE%, a
-    # Windows SID <sid>, the PC's name <computer> (4 letters or more) and the account name <user>, only after user=,
-    # owner: and the like, so that a name that is a common word is not changed elsewhere. Scrubbing again changes
-    # nothing. It mirrors platform\log_scrub.h. Each rule is (pattern, replacement); the pattern is built in its own
-    # parentheses, because PowerShell's comma binds tighter than +.
-    function Get-LogRules {
-        $rules = New-Object System.Collections.ArrayList
-        $word = '(?![\w.-])'
-        $profileDir = $env:USERPROFILE
-        if ($profileDir -and $profileDir.Length -ge 4) {
-            $spelled = [regex]::Escape($profileDir.TrimEnd('\', '/')).Replace('\\', '[\\/]')
-            [void]$rules.Add(@(('(?i)' + $spelled + $word), '%USERPROFILE%'))
+    # What the output of git and of the build may keep in DIR\last-build.log (the screen shows it as it is): nothing that
+    # names the player or the PC. The rules are those of platform\log_scrub.h, whose head says what becomes what and what
+    # stays: the profile folders %USERPROFILE%, a moved APPDATA, TEMP or OneDrive its variable, network folders
+    # \\<computer>\<volume>, the account's and the person's name <user>, the PC's <computer>, addresses, numbers, accounts
+    # and secrets. A name that is an ordinary word goes only where it is plainly the name. Not here: the folders only a
+    # Mac or a Linux has. Scrubbing again changes nothing. Each rule is (a Regex, its replacement), used in this order;
+    # devtools\test_install_log_scrub.ps1 tests them.
+
+    # TEXT as a pattern that finds each of its spellings: either separator, once or twice, %XX of a URL, an accent composed
+    # or not, as git writes it, in a code page that was not meant, or a ? where a code page has no such letter.
+    function Get-LogPattern([string]$text) {
+        $out = ''
+        $few = ($text -replace '[^A-Za-z0-9]', '').Length -ge 3   # enough of it left to know it by with a ? in it
+        foreach ($m in [regex]::Matches($text.Normalize(), '[\\/]+|[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]')) {
+            $c = $m.Value
+            if ($c -match '^[\\/]') { $out += '(?:[\\/]|%5C|%2F)+'; continue }
+            if ($c -match '^[A-Za-z0-9]$') { $out += $c; continue }
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($c)
+            $ways = New-Object System.Collections.ArrayList
+            [void]$ways.Add([regex]::Escape($c))
+            [void]$ways.Add((@($bytes | ForEach-Object { '%{0:X2}' -f $_ }) -join ''))
+            if ($bytes.Length -gt 1) {
+                [void]$ways.Add([regex]::Escape($c.Normalize([System.Text.NormalizationForm]::FormD)))
+                [void]$ways.Add((@($bytes | ForEach-Object { '\\' + [Convert]::ToString([int]$_, 8) }) -join ''))
+                foreach ($from in @([System.Text.Encoding]::UTF8, [System.Text.Encoding]::Default)) {
+                    foreach ($as in @([Console]::OutputEncoding, [System.Text.Encoding]::Default)) {
+                        $seen = $as.GetString($from.GetBytes($c))
+                        if ($seen -and $seen -notmatch '[?\uFFFD]') { [void]$ways.Add([regex]::Escape($seen)) }
+                    }
+                }
+                if ($few) { [void]$ways.Add('[?\uFFFD]{1,' + $bytes.Length + '}') }
+            }
+            $out += '(?:' + (@($ways | Select-Object -Unique) -join '|') + ')'
         }
-        [void]$rules.Add(@('(?i)[A-Za-z]:[\\/]Users[\\/](?!(?:Public|Default|Shared|All Users|Default User)(?:[\\/]|$|[\s"''<>]))[^\\/\s"''<>%]+', '%USERPROFILE%'))
-        [void]$rules.Add(@('S-1-5-21(?:-\d+){3,5}', '<sid>'))
-        $pc = $env:COMPUTERNAME
-        if ($pc -and $pc.Length -ge 4) {
+        return $out
+    }
+
+    function Add-LogRule([string]$pattern, [string]$with) {
+        $options = [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        [void]$rules.Add(@((New-Object System.Text.RegularExpressions.Regex($pattern, $options)), $with))
+    }
+
+    function Get-LogRules {
+        if ($St.LogRules) { return ,$St.LogRules }
+        $rules = New-Object System.Collections.ArrayList   # Add-LogRule adds to it
+        # the lists of platform\log_scrub.h (devtools\check_log_privacy.py compares them)
+        $folders = @('home users user root media volumes run mnt opt usr var tmp temp bin lib lib64 etc srv local share shared public system library applications windows games game data init logs saves mods music sound movies downloads documents desktop steam wine src source build include tools test backup disk drive'.Split(' ')) + 'program files'
+        $ordinary = 'user users player owner guest admin administrator account computer laptop office home work personal private public share shared local system desktop documents downloads library applications media volumes disk drive backup folder file files path root data temp test tests tool tools source build include release debug dev main master version code game games launcher theme park world sim sam gold ride rides mod mods save saves log logs music sound audio video movie movies font fonts language english german french spanish italian dutch swedish united kingdom states steam wine deck linux ubuntu debian fedora arch mac macos windows win apple intel nvidia radeon amd mesa vulkan opengl metal microsoft dell the and for from with not will may can don per yes off none true false new old real full long short little part list line page text frame case max min mark major count total size space price power value val len time date day days screen display window mouse key keys device driver card memory process thread module server client host name names online network open read write play exit error failed skip update install installer import export edition settings setting resolution unknown default trying think those shadow art black white green brown gray grey red blue van von der den del los las volume secret email'.Split(' ')
+        $noHost = 'localhost localdomain local host computer desktop laptop server macbook imac windows unknown default user admin linux ubuntu debian fedora arch archlinux steamdeck bazzite nobara manjaro mint raspberrypi workgroup launcher game'.Split(' ')
+
+        # who and what this is
+        $homes = @($env:USERPROFILE, "$env:HOMEDRIVE$env:HOMEPATH", $env:HOMESHARE)
+        $users = @($env:USERNAME, [Environment]::UserName)
+        $person = $env:TPW_INSTALL_PERSON
+        if (-not $person) {
+            $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI'
+            try { $person = [string](Get-ItemProperty -LiteralPath $key -ErrorAction Stop).LastLoggedOnDisplayName } catch {}
+        }
+        $users += $person
+        if ($person) { $users += @($person -split '[\s,()]+' | Where-Object { $_.Length -ge 3 }) }
+        $hosts = @($env:COMPUTERNAME, $env:USERDOMAIN, $env:USERDNSDOMAIN)
+        try { $hosts += [System.Net.Dns]::GetHostName() } catch {}
+        $hosts += @($hosts | Where-Object { $_ } | ForEach-Object { $_.Split('.')[0] })
+        $roots = @{}
+        foreach ($path in $homes) {
+            $path = "$path".TrimEnd('\', '/')
+            if ($path.Length -lt 4) { continue }
+            $roots[$path] = '%USERPROFILE%'
+            $users += $path.Split('\/'.ToCharArray())[-1]
+        }
+        try {   # the other accounts' folders, whose names may hold spaces
+            $beside = [System.IO.Path]::GetDirectoryName("$env:USERPROFILE".TrimEnd('\', '/'))
+            if ($beside -and $beside.Length -gt 3) {
+                foreach ($path in [System.IO.Directory]::GetDirectories($beside)) {
+                    if ([System.IO.Path]::GetFileName($path) -notmatch '^(?:Public|Default|Default User|All Users|\..*)$') { $roots[$path] = '%USERPROFILE%' }
+                }
+            }
+        } catch {}
+        $moved = @(@($env:APPDATA, '%APPDATA%'), @($env:LOCALAPPDATA, '%LOCALAPPDATA%'), @($env:TEMP, '%TEMP%'), @($env:TMP, '%TEMP%'),
+            @($env:OneDrive, '%OneDrive%'), @($env:OneDriveConsumer, '%OneDrive%'), @($env:OneDriveCommercial, '%OneDrive%'))
+        foreach ($one in $moved) {
+            $path = "$($one[0])".TrimEnd('\', '/')
+            if ($path.Length -lt 4) { continue }
+            if ($path -match '^[A-Za-z]:[\\/]Users[\\/]([^\\/]+)') {
+                $short = $Matches[1]
+                if ($short -match '~\d+$') { $users += $short }   # the profile's short name
+                continue
+            }
+            $inside = $false
+            foreach ($known in $homes) {
+                $known = "$known".TrimEnd('\', '/')
+                if ($known.Length -ge 4 -and "$path\".StartsWith("$known\", [StringComparison]::OrdinalIgnoreCase)) { $inside = $true }
+            }
+            if (-not $inside -and -not $roots.ContainsKey($path)) { $roots[$path] = $one[1] }
+        }
+
+        # the pieces of the patterns
+        $sep = '(?:[\\/]|%5C|%2F)+'
+        $after = '(?<=%[0-9A-F]{2})|(?<=\\[nrt])|(?<=\x1b\[[\d;]{0,9}m)'                     # what is before is no letter of a word
+        $option = '(?<=(?:^|[\s"''=(])-{1,2}[A-Za-z]{1,11})'                                 # -IC:\x
+        $drive = '(?:(?<![\w-])|' + $option.Replace('-{1,2}', '[/-]') + '|' + $after + ')'      # a drive's letter may stand here
+        $start = '(?:(?<![\w./\\~%>-])|' + $option + '|' + $after + '|(?<=file://[\w.-]{0,63}))(?!(?<=file:)/)(?!(?<=file:/)/)'
+        $end = '(?![\w-]|\.[\w-])'
+        $letter = '(?:[^\\/\s"''<>|:*?,;()\[\]{}%]|%(?!5C|2F|22|3[ACEF]|7C)[0-9A-F]{2}|(?<=\w)''(?=[A-Za-z]))'
+        $word = '(?: (?![-.])[\w.''-]+)'
+        $name = '(?:' + $letter + '*(?!\.)' + $letter + $word + '{1,3}(?=' + $sep + ')|' + $letter + '*(?!\.)' + $letter + ')'   # a folder's
+        $quoted = '(?<=["''][^"'']{0,400})[^\\/"''<>|:*?%\r\n]+(?=' + $sep + '|["''])'                                           # and in quotes
+        $anyone = '(?!(?:Public|Default|Shared|All|All Users|Default User)(?:' + $sep + '|$|[\s"''<>]))(?:' + $quoted + '|' + $name + ')'
+
+        foreach ($path in @($roots.Keys | Sort-Object -Property Length -Descending)) {
+            $before = $drive
+            if ($path -match '^[\\/]') { $before = $start }
+            Add-LogRule ('(?i)' + $before + (Get-LogPattern $path) + $end) $roots[$path]
+        }
+        $users = @($users | Where-Object { $_ } | Select-Object -Unique | Sort-Object -Property Length -Descending)
+        $known = @($users | ForEach-Object { ,@($_, (Get-LogPattern $_)) })
+        foreach ($user in $known) {
+            Add-LogRule ('(?i)(?<![\w-])(username|user name|user|login|logname|owner|account)(["'']?[ \t]{0,4}[=:][ \t]{0,4}["'']?)' + $user[1] + $end) '${1}${2}<user>'
+        }
+        # any account's profile folder, where a path begins and below other folders
+        Add-LogRule ('(?i)' + $drive + '[A-Z](?::|%3A)' + $sep + '(?:Users|Documents and Settings)' + $sep + $anyone) '%USERPROFILE%'
+        Add-LogRule ('(?i)' + $start + '(?=\\|%5C)' + $sep + 'Users' + $sep + $anyone) '%USERPROFILE%'
+        Add-LogRule ('(?i)' + $start + $sep + '(?:Users|home)' + $sep + $anyone) '~'
+        Add-LogRule ('(?i)(' + $sep + 'Users' + $sep + ')' + $anyone) '${1}<user>'
+        Add-LogRule ('(?i)((?:/var|/export|/usr|\\\\wsl[.$][^\\/]*[\\/]+[^\\/]+)' + $sep + 'home' + $sep + ')' + $anyone) '${1}<user>'
+        # network folders, a company's OneDrive, a disk's number
+        Add-LogRule ('(?i)' + $start + '(?<!(?<!\w)[A-Z]:)(?<!:(?=/))((?:\\\\){1,4}|//|\\/\\/|%5C%5C)((?:\?' + $sep + 'UNC' + $sep + ')?)(?!wsl\$|wsl\.localhost)\w[\w.$-]*' + $sep + $name) '${1}${2}<computer>\<volume>'
+        Add-LogRule '(?i)(?<=[\\/]|%5C|%2F)OneDrive(?: |%20)*-(?:(?!%5C|%2F)[^\\/"''\x00-\x1f])*' 'OneDrive'
+        Add-LogRule '(?i)(volume\{)[0-9a-f-]+(?=\})' '${1}<id>'
+        # numbers
+        Add-LogRule '(?i)(?<![\w-])S-1-5-21-\d+-\d+-\d+(?:-\d+)?' '<sid>'
+        Add-LogRule '(?i)(?<![\w:-])[0-9a-f]{2}([:-])[0-9a-f]{2}(?:\1[0-9a-f]{2}){4}(?![0-9a-f]|[:-][0-9a-f])' '<mac>'
+        $part = '(?:25[0-5]|2[0-4]\d|[01]?\d?\d)'
+        Add-LogRule ('(?<![A-Za-z0-9.-])(?!127\.)(?!0\.0\.0\.0(?!\d))(?:' + $part + '\.){3}' + $part + '(?!\d|\.\d)') '<ip>'
+        $group = '[0-9a-f]{1,4}'
+        $six = '(?:' + $group + '(?::' + $group + '){7}|' + $group + '(?::' + $group + '){0,5}::' + $group + '(?::' + $group + '){0,5}|::' + $group + '(?::' + $group + '){1,6}|' + $group + '(?::' + $group + '){1,6}::)'
+        Add-LogRule ('(?i)(?<![\w:.-])(?=[a-f:]*\d)' + $six + '(?:%[\w-]+)?(?![\w:]*\w|\.\w)') '<ip>'
+        # accounts and secrets
+        Add-LogRule '(?<=://)[^\s/\\@"<]+(?=@)' '<user>'
+        Add-LogRule '(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{16,}' '<secret>'
+        $keys = @(
+            @('password|passwd|passphrase|token|secret|api[_-]?key|access[_-]key|private_key|ses[s]ion[ _-]?id', '<secret>'),
+            @('ssid|serial[ _]?number|machine[_-]id|machineguid', '<id>'))
+        foreach ($key in $keys) {
+            $is = '(?i)(?<![^\W_])((?:' + $key[0] + ')\\?["'']? {0,4}[=:] {0,4}'
+            Add-LogRule ($is + '\\")(?![<*])[^"\\]+') ('${1}' + $key[1])
+            Add-LogRule ($is + '")(?![<*])[^"]+') ('${1}' + $key[1])
+            Add-LogRule ($is + ''')(?![<*])[^'']+') ('${1}' + $key[1])
+            Add-LogRule ($is + ')(?![<*"'']|\\["''])[^\s",;&)}]+') ('${1}' + $key[1])
+            Add-LogRule ('(?i)(?<=--)((?:' + $key[0] + ') )(?![<*"''-])[^\s",;&)}]+') ('${1}' + $key[1])
+        }
+        Add-LogRule '(?i)(?<![^\W_])((?:cookie|authorization)["'']? {0,4}[=:] {0,4}["'']?)(?![<*"'' ])[^"\r\n]+' '${1}<secret>'
+        foreach ($variable in @(@('USER|LOGNAME|USERNAME|SUDO_USER', '<user>'), @('HOSTNAME|COMPUTERNAME|USERDOMAIN|USERDNSDOMAIN|USERDOMAIN_ROAMINGPROFILE|LOGONSERVER', '<computer>'))) {
+            Add-LogRule ('(?<![\w-])((?:' + $variable[0] + ')=(["'']))(?![<*])(?:(?!\2).)+') ('${1}' + $variable[1])
+            Add-LogRule ('(?<![\w-])((?:' + $variable[0] + ')=)(?![<*"''])[^\s",;&)}]+') ('${1}' + $variable[1])
+        }
+        Add-LogRule '(?i)(?<![\w.+-])(?!git(?:@|%40))[\w-][\w.+-]*(?:@|%40)(?!\dx\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?![\w-])' '<email>'
+
+        # the PC's names, then the player's. A short one that could be a word must have its own case, one of under 4 an @.
+        foreach ($pc in @($hosts | Where-Object { $_ -and $noHost -notcontains $_ } | Select-Object -Unique | Sort-Object -Property Length -Descending)) {
             $case = ''
             if ($pc.Length -ge 6) { $case = '(?i)' }
-            [void]$rules.Add(@(($case + '(?<![\w-])' + [regex]::Escape($pc) + '(?![\w-])'), '<computer>'))
+            $before = '(?:(?<![\w-])|' + $after + ')'
+            if ($pc.Length -lt 4) { $before = '(?<=@)' }
+            Add-LogRule ($case + $before + (Get-LogPattern $pc) + '(?![\w-])') '<computer>'
         }
-        $user = $env:USERNAME
-        if ($user) {
-            [void]$rules.Add(@(('(?i)\b(user|username|user name|login|logname|owner|account)(\s*[=:]\s*)' + [regex]::Escape($user) + '(?![\w-])'), '${1}${2}<user>'))
+        foreach ($user in $known) {
+            $text = $user[0]
+            $is = '(?i:' + $user[1] + ')'
+            $isFolder = $text.Length -ge 2 -and $folders -notcontains $text
+            if ($text.Length -ge 3 -and $text -match '\D' -and $isFolder -and $ordinary -notcontains $text) {
+                if ($text -notmatch '[\x00-\x7f]') { Add-LogRule $is '<user>'; continue }   # (a script that may write no spaces)
+                Add-LogRule ('(?:(?<!\p{L})|(?<=\p{Ll})(?=\p{Lu})|' + $after + ')' + $is + '(?:(?!\p{L})|(?<=\p{Ll})(?=\p{Lu})|(?=[sS](?!\p{L})))') '<user>'
+                continue
+            }
+            Add-LogRule ('(?<![\w.-])' + $is + '(?=(?:@|%40)(?:[A-Za-z<]|\d+\.\d+\.))') '<user>'
+            if (-not $isFolder) { continue }
+            $root = '(?:(?<!\w)[A-Za-z]:|%\w+%|(?<![\w~])~|(?<![\w./\\])\.{1,2}|(?<![\w./\\~%>-])(?=[\\/]))'
+            Add-LogRule ($is + '(?=' + $sep + ')(?<=' + $root + '(?:[\\/]+[^\\/"|*?\r\n]+)*[\\/]+' + $is + ')') '<user>'
+            Add-LogRule ($is + $end + '(?<=' + $root + '(?:[\\/]+[^\\/\s"|*?]+)*[\\/]+' + $is + ')(?<![\s"''(=]/' + $is + ')') '<user>'
+            Add-LogRule ('(?<=%5C|%2F|%5c|%2f)' + $is + $end) '<user>'
         }
+        $St.LogRules = $rules
         return ,$rules
     }
 
     function ConvertTo-LogLine([string]$line, $rules) {
-        foreach ($rule in $rules) { $line = [regex]::Replace($line, $rule[0], $rule[1]) }
+        $line = $line.Replace("$([char]0)", '')   # UTF-16 printed as bytes
+        foreach ($rule in $rules) { $line = $rule[0].Replace($line, $rule[1]) }
         return $line
+    }
+
+    # The maintainers' test of the rules: each line of the file TPW_INSTALL_SCRUB (UTF-8) as the log would have it, in the
+    # file of that name with .out after it.
+    function Invoke-ScrubTest {
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $rules = Get-LogRules
+        $lines = @([System.IO.File]::ReadAllLines($env:TPW_INSTALL_SCRUB, $utf8) | ForEach-Object { ConvertTo-LogLine $_ $rules })
+        [System.IO.File]::WriteAllLines("$env:TPW_INSTALL_SCRUB.out", [string[]]$lines, $utf8)
     }
 
     # devtools\win\build.ps1, its output on the screen (plain mode) or in the build's row (the progress view), and in
@@ -1497,15 +1702,28 @@ $TpwInstallCode = @(& {
 
     # ---- 5. the switch
 
-    # Moves a folder, trying again for a few seconds: Windows refuses while a virus scan or the search indexer still has a
-    # new file in it open.
+    # The process numbers of the launchers that run from these folders.
+    function Get-Launchers([string[]]$folders) {
+        Get-Process -Name tpw_launcher -ErrorAction SilentlyContinue | Where-Object {
+            $exe = $_.Path
+            $exe -and @($folders | Where-Object { Test-Inside $exe $_ }).Count
+        } | ForEach-Object { $_.Id }
+    }
+
+    # Moves a folder, trying again for half a minute: Windows refuses while a virus scan or the search indexer still has a
+    # file in it open. Windows on ARM does so itself: its service for Intel programs (XtaCache) has the launcher's file
+    # open while it runs and for up to a second after it, so there the first try is refused nearly every time, and a
+    # second launcher that runs from the folder keeps it in place until it is closed (elsewhere the folder moves under
+    # it), which is not waited for. The whole folder moves or nothing does. Move-Item is not used: when Windows says
+    # "access denied" it goes on file by file without a word, and when a file is refused then too, half the folder is at
+    # the new place and the next try puts the rest inside that: a build without a launcher.
     function Move-Folder([string]$from, [string]$to) {
         $tries = 0
         while ($true) {
-            try { Move-Item -LiteralPath $from -Destination $to -ErrorAction Stop; return }
+            try { [System.IO.Directory]::Move($from, $to); return }
             catch {
                 $tries++
-                if ($tries -ge 10) { Say "Windows said: $($_.Exception.Message)"; throw }
+                if ($tries -ge $HeldTries -or ($tries -ge 10 -and @(Get-Launchers $from).Count)) { Say "Windows said: $($_.Exception.GetBaseException().Message)"; throw }
                 Start-Sleep -Milliseconds 500
             }
         }
@@ -1530,7 +1748,10 @@ $TpwInstallCode = @(& {
         $hadBuild = $false
         if (Test-Path -LiteralPath $build) {
             try { Move-Folder $build $prev }
-            catch { Fail "Couldn't move the old launcher aside. Close it and try again. Nothing was switched." }
+            catch {
+                if (@(Get-Launchers $build).Count) { Fail 'Another STP/TPW Launcher is open. Close it and try again. Nothing was switched.' }
+                Fail "Couldn't move the old launcher aside. Close it and try again. Nothing was switched."
+            }
             $hadBuild = $true
         }
         try { Move-Folder $Next $build }
@@ -1540,6 +1761,7 @@ $TpwInstallCode = @(& {
         }
         Write-Channel $newChannel
         Remove-Item -LiteralPath (Join-Path $Dir 'switch-failed.txt') -Force -ErrorAction SilentlyContinue
+        Remove-OldGames
         $St.Version = $newVersion
         if ($hadBuild) {
             Info "Switched to version $newVersion. The one before is kept in $prev."
@@ -1614,7 +1836,7 @@ static class Stub {
 
     $CmdMark = 'tpw-port installer: the themepark command'
 
-    # Writes DIR\bin\themepark.cmd (again at every install and switch: it is this script's, in DIR). It finds the
+    # Writes DIR\bin\themepark.cmd (looked at again at every install and switch: it is this script's, in DIR). It finds the
     # install from its own place (%~dp0), so it holds no path. No ( ) blocks: a ) in the folder's name would end one.
     function Write-Command {
         $cmd = Join-Path $Dir 'bin\themepark.cmd'
@@ -1636,9 +1858,11 @@ static class Stub {
             'rem this file.',
             'setlocal',
             'set "TPW_DIR=%~dp0.."',
+            'set "TPW_WAITED="',
             'if /i "%~1"=="update" goto update',
             'if /i "%~1"=="uninstall" goto uninstall',
             'if not exist "%TPW_DIR%\build\tpw_launcher.exe" goto missing',
+            ':found',
             'if /i "%~1"=="--version" goto show',
             'if /i "%~1"=="--help" goto show',
             'if /i "%~1"=="-h" goto show',
@@ -1664,6 +1888,21 @@ static class Stub {
             'powershell -NoProfile -ExecutionPolicy Bypass -File "%TPW_DIR%\source\install.ps1" -Update -Dir "%TPW_DIR%" %TPW_ARGS%',
             'exit /b %errorlevel%',
             ':missing',
+            'rem an update was cut off (a power cut) between its two moves: the launcher from before it goes back. One that',
+            'rem is still switching gets the time to finish first.',
+            'if exist "%TPW_DIR%\build" goto nolauncher',
+            'if not exist "%TPW_DIR%\build-prev\tpw_launcher.exe" goto nolauncher',
+            'if "%TPW_WAITED%"=="......" goto putback',
+            'set "TPW_WAITED=%TPW_WAITED%."',
+            '"%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul',
+            'if exist "%TPW_DIR%\build\tpw_launcher.exe" goto found',
+            'goto missing',
+            ':putback',
+            'ren "%TPW_DIR%\build-prev" build',
+            'if not exist "%TPW_DIR%\build\tpw_launcher.exe" goto nolauncher',
+            'echo themepark: the last update was cut off, so the launcher from before it was put back.',
+            'goto found',
+            ':nolauncher',
             'echo themepark: there is no launcher in "%TPW_DIR%\build". Run the installer again.',
             'exit /b 1',
             ':noinstaller',
@@ -1689,11 +1928,28 @@ static class Stub {
             'echo themepark: there is no installer in "%TPW_DIR%\source". Run the README''s uninstall line with -Dir "%TPW_DIR%" added.',
             'exit /b 1'
         ) -join "`r`n") + "`r`n"
+        # cmd.exe opens this file again for every few lines it runs: a themepark typed while it is rewritten (right after
+        # an update, say) ended with nothing done and no word of it. So a file that is right already is not touched. A new
+        # text takes the old one's place whole, so the file is never half written; a themepark typed in those few
+        # milliseconds can still fail, with Windows' own error.
+        $new = "$cmd.new"
         try {
+            if ((Test-Path -LiteralPath $cmd) -and [System.IO.File]::ReadAllText($cmd) -ceq $text) { return $true }
             [void](New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'bin') -ErrorAction Stop)
-            [System.IO.File]::WriteAllText($cmd, $text, [System.Text.Encoding]::ASCII)
+            [System.IO.File]::WriteAllText($new, $text, [System.Text.Encoding]::ASCII)
+            for ($tries = 1; ; $tries++) {
+                try {
+                    if (Test-Path -LiteralPath $cmd) { [System.IO.File]::Replace($new, $cmd, [NullString]::Value) }
+                    else { [System.IO.File]::Move($new, $cmd) }
+                    break
+                } catch {
+                    if ($tries -ge 20) { throw }
+                    Start-Sleep -Milliseconds 100
+                }
+            }
         } catch {
             Say "Couldn't write $cmd."
+            Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
             return $false
         }
         return $true
@@ -1845,6 +2101,21 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
         return [Environment]::GetFolderPath('Programs')
     }
 
+    # A shortcut file as the shell's own object, which keeps every letter of a path. WScript.Shell keeps only those of
+    # Windows' own code page: for a user named in another script it writes no shortcut and reads another path.
+    function Get-ShellLink([string]$lnk) {
+        $folder = (New-Object -ComObject Shell.Application).NameSpace([string][System.IO.Path]::GetDirectoryName($lnk))
+        return $folder.ParseName([string][System.IO.Path]::GetFileName($lnk)).GetLink
+    }
+
+    # The program a shortcut file points at.
+    function Get-ShortcutTarget([string]$lnk) {
+        $target = ''
+        try { $target = [string](Get-ShellLink $lnk).Path } catch {}
+        if (-not $target) { $target = [string](New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath }
+        return $target
+    }
+
     # The shortcut's icon: DIR\icon.ico, written by the launcher in use (again at every run, so that it is the game's
     # icon once a game is imported). The launcher has no console; its exit code says whether it wrote the file. '' when
     # it did not (the stand-in launcher of a test build): the shortcut then shows the program's own icon.
@@ -1874,21 +2145,39 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
         if (-not $programs) { Say 'Windows did not say where the Start menu is, so STP/TPW Launcher was not added to it.'; return '' }
         $lnk = Join-Path $programs $ShortcutName
         $iconFile = Write-ShortcutIcon
+        $icon = $exe
+        if ($iconFile) { $icon = $iconFile }
+        $begun = $false
         try {
             [void](New-Item -ItemType Directory -Force -Path $programs -ErrorAction Stop)
-            $shell = New-Object -ComObject WScript.Shell
-            $shortcut = $shell.CreateShortcut($lnk)   # loads an existing one, so its target can be looked at
-            $target = [string]$shortcut.TargetPath
-            if ((Test-Path -LiteralPath $lnk) -and $target -and ([System.IO.Path]::GetFileName($target) -ine 'tpw_launcher.exe')) {
+            $there = Test-Path -LiteralPath $lnk
+            $target = ''
+            if ($there) { $target = Get-ShortcutTarget $lnk }
+            if ($target -and ([System.IO.Path]::GetFileName($target) -ine 'tpw_launcher.exe')) {
                 Say "$lnk points at $target, not at the launcher, so it is left alone."
                 return ''
             }
-            $shortcut.TargetPath = $exe
-            $shortcut.WorkingDirectory = Join-Path $Dir 'build'
-            $shortcut.Description = 'STP/TPW Launcher'
-            if ($iconFile) { $shortcut.IconLocation = "$iconFile,0" } else { $shortcut.IconLocation = "$exe,0" }
-            $shortcut.Save()
+            if ("$lnk$exe$icon" -match '[^\x00-\x7F]') {
+                if (-not $there) {   # the shell opens a shortcut that exists: a new one begins as an empty file
+                    [System.IO.File]::WriteAllBytes($lnk, (New-Object byte[] 0))
+                    $begun = $true
+                }
+                $shortcut = Get-ShellLink $lnk
+                $shortcut.Path = $exe
+                $shortcut.WorkingDirectory = [string](Join-Path $Dir 'build')
+                $shortcut.Description = 'STP/TPW Launcher'
+                $shortcut.SetIconLocation($icon, 0)
+                $shortcut.Save()
+            } else {
+                $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+                $shortcut.TargetPath = $exe
+                $shortcut.WorkingDirectory = Join-Path $Dir 'build'
+                $shortcut.Description = 'STP/TPW Launcher'
+                $shortcut.IconLocation = "$icon,0"
+                $shortcut.Save()
+            }
         } catch {
+            if ($begun) { Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue }
             Say "Couldn't write the Start menu shortcut $lnk ($("$_" -replace '\s+', ' ')). The launcher is in place all the same."
             return ''
         }
@@ -1938,6 +2227,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
             Say "No new version is waiting in $Next, so there is nothing to switch."
             if (-not (Test-Path -LiteralPath (Join-Path $Dir 'build\tpw_launcher.exe'))) { Fail "There is no launcher in $(Join-Path $Dir 'build')." }
             $St.Version = Get-Info (Join-Path $Dir 'build\install-info.txt') 'version'
+            Remove-OldGames
             Set-UiDone 'swap' 'nothing was waiting in build-next'
         }
         Step 'Adding STP/TPW Launcher to the Start menu'
@@ -2148,6 +2438,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
             Switch-Build
         } else {
             Info 'Nothing to switch.'
+            Remove-OldGames
         }
         # THE THEMEPARK COMMAND: the file at every switch, the Path entry only on an install
         $play = "Start it with: $(Join-Path $Dir 'build\tpw_launcher.exe')"
@@ -2334,7 +2625,7 @@ exit 1
         $target = ''
         if ($programs) { $lnk = Join-Path $programs $ShortcutName }
         if ($lnk -and (Test-Path -LiteralPath $lnk -PathType Leaf)) {
-            try { $target = [string](New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath } catch {}
+            try { $target = Get-ShortcutTarget $lnk } catch {}
         }
         if (-not $target -or $target -ine (Join-Path $Dir 'build\tpw_launcher.exe')) {
             Info 'There is no Start menu shortcut of this install.'
@@ -2399,10 +2690,7 @@ exit 1
         if (Test-Inside $Dir $data) { Fail "$Dir is the launcher's data folder or in it, so nothing was removed." }
         if (Test-Inside $data $Dir) { Fail "$Dir holds the launcher's data folder, so nothing was removed." }
         $builds = @('build', 'build-next', 'build-prev') | ForEach-Object { Join-Path $Dir $_ }
-        $running = @(Get-Process -Name tpw_launcher -ErrorAction SilentlyContinue | Where-Object {
-            $exe = $_.Path
-            $exe -and @($builds | Where-Object { Test-Inside $exe $_ }).Count
-        } | ForEach-Object { $_.Id })
+        $running = @(Get-Launchers $builds)
         if ($running.Count) { Fail "The launcher of this install is running (process $($running -join ' ')). Quit it, then run this again." }
 
         # the questions, all asked before anything is removed
@@ -2483,6 +2771,7 @@ exit 1
     # ---- main
 
     try {
+        if ($env:TPW_INSTALL_SCRUB) { Invoke-ScrubTest; $St.Done = $true; return 0 }
         if ($Help) { Show-Usage; $St.Done = $true; return 0 }
         if ($Rest) { Fail "Unknown option $($Rest -join ' ') (-Help lists them)." }
         # an uninstall is plain mode's lines and its questions, never the progress view

@@ -24,6 +24,17 @@ final class AndroidFiles {
     private static native String nativeExportLog(String dataFolder, String tempFolder);
     private static native boolean nativeValidateAssetPack(String archive, String tempFolder);
 
+    // An error for the system's log (logcat), which players send too: what failed and where, without the error's own text,
+    // which quotes the document's name and address.
+    static String where(Throwable error) {
+        StringBuilder text = new StringBuilder();
+        for (int depth = 0; error != null && depth < 4; ++depth, error = error.getCause()) {
+            text.append(depth == 0 ? "" : "\ncaused by ").append(error.getClass().getName());
+            for (StackTraceElement frame : error.getStackTrace()) text.append("\n  at ").append(frame);
+        }
+        return text.toString();
+    }
+
     static String previewLog(Context context, Path stage) throws IOException {
         try (InputStream in = Files.newInputStream(exportLog(context, stage))) {
             byte[] bytes = new byte[16384];
